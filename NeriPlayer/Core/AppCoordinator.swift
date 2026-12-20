@@ -18,6 +18,8 @@ final class AppCoordinator: ObservableObject {
     @Published var activeSource: String = SourceRegistry.neteaseId {
         didSet { UserDefaults.standard.set(activeSource, forKey: "active_source") }
     }
+    /// 首页「继续播放」：最近播放过的网易云队列（本地持久化，最多 6 条）
+    @Published var recentPlays: [RecentPlay] = []
 
     let engine = AudioEngine()
     let ltw = LTWClient()
@@ -45,6 +47,10 @@ final class AppCoordinator: ObservableObject {
     init() {
         if let saved = UserDefaults.standard.string(forKey: "active_source") {
             activeSource = saved
+        }
+        if let data = UserDefaults.standard.data(forKey: "recent_plays"),
+           let items = try? JSONDecoder().decode([RecentPlay].self, from: data) {
+            recentPlays = items
         }
         // 把子对象的变更转发给 AppCoordinator，保证观察 app 的视图能随一起听/账号状态刷新
         ltw.objectWillChange.sink { [weak self] _ in
@@ -453,11 +459,12 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// 播放一批网易云歌曲（歌单/排行榜/搜索结果）
+    /// 播放一批网易云歌曲（歌单/排行榜/搜索结果/每日推荐/私人漫游）
     func play(songs: [NeteaseSong], startAt index: Int = 0) async {
         guard !songs.isEmpty else { return }
         queue = songs.map { $0.track }
         currentIndex = min(max(0, index), queue.count - 1)
+        recordRecent(songs: songs, index: currentIndex)
         guard let track = currentTrack else { return }
         startTask?.cancel()
         startTask = Task { [weak self] in
@@ -467,6 +474,26 @@ final class AppCoordinator: ObservableObject {
             self.ltw.sendSetTrack(track: cur, queue: self.queue, currentIndex: self.currentIndex,
                                   positionMs: 0, shouldPlay: true,
                                   repeatMode: self.repeatMode, shuffleEnabled: self.shuffleEnabled)
+        }
+    }
+
+    /// 记录到「继续播放」（UserDefaults 持久化）
+    private func recordRecent(songs: [NeteaseSong], index: Int) {
+        guard index >= 0, index < songs.count else { return }
+        let current = songs[index]
+        let item = RecentPlay(
+            id: String(current.id),
+            title: current.name,
+            subtitle: current.artistText,
+            coverUrl: current.coverUrl ?? songs.first?.coverUrl,
+            songs: songs,
+            index: index
+        )
+        recentPlays.removeAll { $0.id == item.id }
+        recentPlays.insert(item, at: 0)
+        if recentPlays.count > 6 { recentPlays = Array(recentPlays.prefix(6)) }
+        if let data = try? JSONEncoder().encode(recentPlays) {
+            UserDefaults.standard.set(data, forKey: "recent_plays")
         }
     }
 
@@ -510,4 +537,14 @@ final class AppCoordinator: ObservableObject {
     private func sameTrack(_ a: Track, _ b: Track) -> Bool {
         return a.stableKey == b.stableKey || (a.channelId == b.channelId && a.audioId == b.audioId)
     }
+}
+
+// MARK: - 最近播放（首页「继续播放」）
+struct RecentPlay: Codable, Identifiable, Equatable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let coverUrl: String?
+    let songs: [NeteaseSong]
+    let index: Int
 }

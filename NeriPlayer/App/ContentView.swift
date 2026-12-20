@@ -8,15 +8,15 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             MiniPlayerHost(onExpand: { showPlayer = true }) {
-                DiscoverView()
+                DiscoverView(onSearch: { selectedTab = 1 })
             }
-            .tabItem { Label("发现", systemImage: "compass.circle") }
+            .tabItem { Label("首页", systemImage: "house.fill") }
             .tag(0)
 
             MiniPlayerHost(onExpand: { showPlayer = true }) {
                 SearchView()
             }
-            .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+            .tabItem { Label("探索", systemImage: "magnifyingglass") }
             .tag(1)
 
             MiniPlayerHost(onExpand: { showPlayer = true }) {

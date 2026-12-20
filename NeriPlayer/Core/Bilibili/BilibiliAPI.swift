@@ -99,6 +99,21 @@ final class BilibiliAPI: ObservableObject {
         throw BiliError.server("B站音频流地址为空")
     }
 
+    // MARK: - Video detail（链接解析用）
+    func videoDetail(bvid: String) async throws -> BiliVideo? {
+        let data = try await wbiGet("/x/web-interface/view", params: ["bvid": bvid])
+        try checkCode(data, fallback: "获取 B站视频信息失败")
+        guard let d = data["data"] as? [String: Any] else { return nil }
+        let title = stripHTML(d["title"] as? String ?? "")
+        let owner = (d["owner"] as? [String: Any])?["name"] as? String ?? ""
+        var cover = d["pic"] as? String
+        if let c = cover, c.hasPrefix("//") { cover = "https:" + c }
+        let duration = parseDuration(d["duration"])
+        let realBvid = d["bvid"] as? String ?? bvid
+        return BiliVideo(bvid: realBvid, name: title, author: owner,
+                         coverUrl: cover, durationSeconds: duration)
+    }
+
     /// 兼容旧签名：只返回 URL
     func playUrl(bvid: String, cid: String? = nil) async throws -> String? {
         try await resolveStream(bvid: bvid, cid: cid).url

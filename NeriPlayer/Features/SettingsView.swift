@@ -21,7 +21,7 @@ struct SettingsView: View {
                         Text("哔哩哔哩").tag(SourceRegistry.bilibiliId)
                         Text("本地音乐").tag(SourceRegistry.localId)
                     }
-                    Text("对齐音理音理：网易云为在线主音源（登录/发现/歌单/排行榜/逐字歌词）；B站音源在「搜索」页切换到哔哩哔哩，可搜视频并播放音频流（wbi 签名，支持扫码/Cookie 登录）；本地音乐用「音乐库」导入。YouTube Music 暂未接入。")
+                    Text("对齐音理音理：网易云为在线主音源（登录 / 每日推荐 / 私人漫游 / 雷达歌单 / 歌单 / 排行榜 / 分类歌单 / 逐字歌词）；B站音源在「探索」页切换到哔哩哔哩，可搜视频并播放音频流（wbi 签名，支持扫码 / 网页登录 / Cookie 登录）；本地音乐用「音乐库」导入。YouTube Music 暂未接入。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -39,20 +39,25 @@ struct SettingsView: View {
                         }
                         Button("退出登录", role: .destructive) {
                             app.netease.clearCookie()
+                            NeteaseWebCookieReader.clearWebLoginData()
+                            app.statusMessage = "已退出网易云"
                         }
                     } else {
                         Button {
                             showLogin = true
                         } label: {
-                            Label("登录网易云（手机号 / 二维码）", systemImage: "person.circle")
+                            Label("登录网易云（扫码 / 网页登录）", systemImage: "person.circle")
                         }
                         DisclosureGroup("高级：手动粘贴 Cookie") {
                             SecureField("粘贴完整 Cookie 或 MUSIC_U", text: $cookieInput)
                                 .autocapitalization(.none)
                             Button("保存 Cookie") {
-                                app.netease.setCookie(cookieInput)
-                                app.statusMessage = "Cookie 已保存"
+                                let input = cookieInput
                                 cookieInput = ""
+                                Task {
+                                    let ok = await app.netease.loginWithCookie(input)
+                                    app.statusMessage = ok ? "登录成功：\(app.netease.nickname ?? "网易云账号")" : "登录失败：Cookie 无效或已过期"
+                                }
                             }
                             Text("在浏览器登录 music.163.com，从开发者工具复制完整 Cookie 或 MUSIC_U。")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -146,7 +151,7 @@ struct SettingsView: View {
 
                 // MARK: 关于
                 Section("关于") {
-                    Text("音理 iOS · 0.2.2").foregroundStyle(.secondary)
+                    Text("音理 iOS · 0.3.0").foregroundStyle(.secondary)
                     Text("已移除：USB 独占 / DLNA、悬浮窗歌词 / 状态栏歌词 / CarPlay、卡拉 OK 人声分离。")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("一起听对接 NeriPlayer-LTW 官方协议，可与安卓端、桌面端互通。")

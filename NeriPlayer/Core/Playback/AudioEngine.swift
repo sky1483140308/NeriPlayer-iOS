@@ -27,6 +27,10 @@ final class AudioEngine: ObservableObject {
 
     /// Called when a track ends naturally, so the coordinator can advance the queue.
     var onTrackEnded: (() -> Void)?
+    /// Called when the current item fails to load / fails mid-playback (so the coordinator can fall back to another source).
+    var onPlaybackFailed: ((String) -> Void)?
+    private var reportedFailure = false
+    private var failureObserver: NSObjectProtocol?
 
     /// Suppresses sync-driven seeks triggering control events back to the server.
     var applyRemoteChange = false
@@ -83,8 +87,16 @@ final class AudioEngine: ObservableObject {
     // MARK: - Playback control
     /// 加载一首歌；autoplay 为 false 时只准备不自动播放（用于一起听按远端状态对齐）。
     func play(track: Track, url: String, autoplay: Bool = true) {
-        guard let playerItemURL = URL(string: url) else { return }
+        guard let playerItemURL = URL(string: url), let scheme = playerItemURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" || scheme == "file" else {
+            cleanupPlayerObservers()
+            self.player = nil
+            self.currentTrack = track
+            reportFailure("无效的播放地址")
+            return
+        }
         cleanupPlayerObservers()
+        reportedFailure = false
         let item = AVPlayerItem(url: playerItemURL)
         let player = AVPlayer(playerItem: item)
         player.volume = volume
@@ -116,6 +128,17 @@ final class AudioEngine: ObservableObject {
             NotificationCenter.default.removeObserver(endObserver)
         }
         endObserver = nil
+        if let failureObserver {
+            NotificationCenter.default.removeObserver(failureObserver)
+        }
+        failureObserver = nil
+    }
+
+    private func reportFailure(_ reason: String) {
+        guard !reportedFailure else { return }
+        reportedFailure = true
+        isPlaying = false
+        onPlaybackFailed?(reason)
     }
 
     private func installObservers(on player: AVPlayer, item: AVPlayerItem) {
@@ -134,7 +157,20 @@ final class AudioEngine: ObservableObject {
                     let d = item.duration.seconds
                     if d.isFinite && d > 0 { self.duration = d }
                 }
+            } else if item.status == .failed {
+                let msg = item.error?.localizedDescription ?? "无法加载音频"
+                Task { @MainActor in self?.reportFailure(msg) }
             }
+        }
+
+        failureObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] note in
+            let msg = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+                ?? "播放中断"
+            Task { @MainActor in self?.reportFailure(msg) }
         }
 
         endObserver = NotificationCenter.default.addObserver(

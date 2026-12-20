@@ -20,6 +20,12 @@ final class AppCoordinator: ObservableObject {
     }
     /// 首页「继续播放」：最近播放过的网易云队列（本地持久化，最多 6 条）
     @Published var recentPlays: [RecentPlay] = []
+    /// 网易云音源无法播放时，自动匹配并切换到 B 站音源
+    @Published var autoFallbackSource: Bool = true {
+        didSet { UserDefaults.standard.set(autoFallbackSource, forKey: "auto_fallback_source") }
+    }
+    /// 已匹配到的 B 站视频（key = "channelId:audioId"），每次播放时重新解析音频地址
+    private var fallbackChoice: [String: BiliVideo] = [:]
 
     let engine = AudioEngine()
     let ltw = LTWClient()
@@ -51,6 +57,9 @@ final class AppCoordinator: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: "recent_plays"),
            let items = try? JSONDecoder().decode([RecentPlay].self, from: data) {
             recentPlays = items
+        }
+        if UserDefaults.standard.object(forKey: "auto_fallback_source") != nil {
+            autoFallbackSource = UserDefaults.standard.bool(forKey: "auto_fallback_source")
         }
         // 把子对象的变更转发给 AppCoordinator，保证观察 app 的视图能随一起听/账号状态刷新
         ltw.objectWillChange.sink { [weak self] _ in
@@ -88,6 +97,9 @@ final class AppCoordinator: ObservableObject {
         engine.onTrackEnded = { [weak self] in
             Task { @MainActor in self?.handleTrackEnded() }
         }
+        engine.onPlaybackFailed = { [weak self] reason in
+            Task { @MainActor in self?.handlePlaybackFailed(reason) }
+        }
     }
 
     // MARK: - Local playback
@@ -114,7 +126,7 @@ final class AppCoordinator: ObservableObject {
             if statusMessage.isEmpty { statusMessage = "无法获取播放地址（检查登录或网络）" }
             return false
         }
-        // 更新队列里的曲目（例如 B站解析出 cid 后 stableKey 变化）
+        // 更新队列里的曲目（例如 B站解析出 cid 后 stableKey 变化，或自动换源后替换为 B 站音源）
         if let idx = queue.firstIndex(where: { $0.channelId == track.channelId && $0.audioId == track.audioId }) {
             queue[idx] = resolved
             if idx == currentIndex || currentIndex >= queue.count { currentIndex = idx }
@@ -452,11 +464,141 @@ final class AppCoordinator: ObservableObject {
         }
         if let url = track.streamUrl, !url.isEmpty { return url }
         do {
-            return try await netease.playUrl(id: track.audioId)
+            if let url = try await netease.playUrl(id: track.audioId), !url.isEmpty {
+                return url
+            }
+            // 网易云返回空地址（版权 / VIP / 下架）：尝试自动切换到 B 站音源
+            if let fb = await fallbackToBilibili(for: track, reason: "网易云暂无可用地址") {
+                track = fb
+                return fb.streamUrl
+            }
+            if !autoFallbackSource { statusMessage = "网易云暂无可用播放地址" }
+            return nil
         } catch {
-            statusMessage = "解析失败：\(error.localizedDescription)"
+            let msg = error.localizedDescription
+            if let fb = await fallbackToBilibili(for: track, reason: msg) {
+                track = fb
+                return fb.streamUrl
+            }
+            if !autoFallbackSource { statusMessage = "解析失败：\(msg)" }
             return nil
         }
+    }
+
+    // MARK: - 自动换源（网易云 → B 站音源）
+    /// AVPlayer 加载 / 播放失败时的兜底：网易云音源无法播放则自动匹配 B 站视频音频。
+    private func handlePlaybackFailed(_ reason: String) {
+        guard let track = currentTrack else { return }
+        guard autoFallbackSource, track.channelId == SourceRegistry.neteaseId else {
+            statusMessage = "播放失败：\(reason)"
+            return
+        }
+        if ltw.isInRoom && !isController {
+            statusMessage = "播放失败：\(reason)"
+            return
+        }
+        let startAt = max(0, positionMs)
+        startTask?.cancel()
+        startTask = Task { [weak self] in
+            guard let self else { return }
+            guard let fb = await self.fallbackToBilibili(for: track, reason: reason) else { return }
+            guard !Task.isCancelled else { return }
+            let ok = await self.startLocal(track: fb, startAtMs: startAt, shouldPlay: true)
+            guard ok, self.ltw.isInRoom, let cur = self.currentTrack else { return }
+            self.ltw.sendSetTrack(track: cur, queue: self.queue, currentIndex: self.currentIndex,
+                                  positionMs: self.positionMs, shouldPlay: true,
+                                  repeatMode: self.repeatMode, shuffleEnabled: self.shuffleEnabled)
+        }
+    }
+
+    /// 用「歌名 + 歌手」在 B 站搜索并解析音频流，返回替换后的 B 站 Track（保留原网易云展示信息）。
+    private func fallbackToBilibili(for track: Track, reason: String) async -> Track? {
+        guard autoFallbackSource, track.channelId == SourceRegistry.neteaseId else { return nil }
+        if ltw.isInRoom && !isController {
+            statusMessage = "当前歌曲无法播放，等待房主切换"
+            return nil
+        }
+        let key = "\(track.channelId):\(track.audioId)"
+        var choice = fallbackChoice[key]
+        if choice == nil {
+            let keyword = "\(track.name) \(track.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !keyword.isEmpty else {
+                statusMessage = "网易云无法播放，且歌曲信息为空，无法自动换源"
+                return nil
+            }
+            statusMessage = "网易云无法播放（\(reason)），正在自动切换到 B 站音源…"
+            do {
+                let videos = try await bilibili.search(keyword: keyword, page: 1, pageSize: 12)
+                guard let best = Self.bestBilibiliMatch(videos, name: track.name, artist: track.artist,
+                                                        durationSeconds: track.durationMs.map { Double($0) / 1000.0 }) else {
+                    statusMessage = "网易云无法播放，未在 B 站找到匹配的音频视频"
+                    return nil
+                }
+                fallbackChoice[key] = best
+                choice = best
+            } catch {
+                statusMessage = "网易云无法播放，B 站搜索失败：\(error.localizedDescription)"
+                return nil
+            }
+        }
+        guard let video = choice else { return nil }
+        do {
+            let resolved = try await bilibili.resolveStream(bvid: video.bvid, cid: nil)
+            guard let url = resolved.url, !url.isEmpty else {
+                statusMessage = "已匹配 B 站视频《\(video.name)》，但未获取到音频流"
+                return nil
+            }
+            var fb = video.track
+            fb.subAudioId = resolved.cid
+            fb.stableKey = Track.makeStableKey(channelId: fb.channelId, audioId: fb.audioId,
+                                               subAudioId: resolved.cid)
+            fb.streamUrl = url
+            fb.streamUrls = [url]
+            fb.name = track.name
+            fb.artist = track.artist
+            fb.album = track.album
+            fb.coverUrl = track.coverUrl ?? fb.coverUrl
+            fb.durationMs = track.durationMs ?? fb.durationMs
+            statusMessage = "网易云无法播放，已自动切换到 B 站音源：\(video.name)"
+            return fb
+        } catch {
+            statusMessage = "B 站音源解析失败：\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    private static func normalizedForMatch(_ s: String) -> String {
+        let lowered = s.lowercased()
+        return String(String.UnicodeScalarView(lowered.unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        }))
+    }
+
+    /// 在 B 站搜索结果中挑选最匹配的视频：标题需包含歌名，歌手命中与时长接近者优先。
+    private static func bestBilibiliMatch(_ videos: [BiliVideo], name: String,
+                                          artist: String, durationSeconds: Double?) -> BiliVideo? {
+        let targetName = normalizedForMatch(name)
+        guard !targetName.isEmpty else { return nil }
+        let separators: Set<Character> = ["/", "、", ",", "&", "，"]
+        let artistTokens = artist.split(whereSeparator: { separators.contains($0) })
+            .map { normalizedForMatch(String($0)) }
+            .filter { !$0.isEmpty }
+        var best: (video: BiliVideo, score: Double)?
+        for (idx, v) in videos.enumerated() {
+            let vt = normalizedForMatch(v.name)
+            guard !vt.isEmpty, vt.contains(targetName) else { continue }
+            var score = 60.0
+            let va = normalizedForMatch(v.author)
+            if artistTokens.contains(where: { vt.contains($0) || va.contains($0) }) { score += 20 }
+            if !artistTokens.isEmpty, let first = artistTokens.first, va.contains(first) { score += 10 }
+            if let d = durationSeconds, d > 0, let vd = v.durationSeconds, vd > 0 {
+                let delta = abs(Double(vd) - d)
+                score += max(0, 30 - delta)
+            }
+            score += max(0, 5 - Double(idx) * 0.5)
+            if best == nil || score > best!.score { best = (v, score) }
+        }
+        return best?.video
     }
 
     /// 播放一批网易云歌曲（歌单/排行榜/搜索结果/每日推荐/私人漫游）

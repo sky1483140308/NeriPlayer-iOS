@@ -25,6 +25,18 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                // MARK: 自动换源
+                Section("音源容错") {
+                    Toggle(isOn: Binding(
+                        get: { app.autoFallbackSource },
+                        set: { app.autoFallbackSource = $0 }
+                    )) {
+                        Label("网易云无法播放时自动切换到 B 站音源", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    Text("开启后，遇到网易云版权 / VIP / 下架 / 解析失败 / 播放中断等情况，会用「歌名 + 歌手」在 B 站搜索最匹配的视频并播放其音频流（按标题包含歌名、歌手命中、时长接近综合打分），播放队列中的歌曲会自动替换为 B 站音源，播放栏显示「B站音源」标记。一起听房间里仅房主端会自动换源。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 // MARK: 网易云账号
                 Section("网易云账号") {
                     if app.netease.isLoggedIn {
@@ -151,7 +163,7 @@ struct SettingsView: View {
 
                 // MARK: 关于
                 Section("关于") {
-                    Text("音理 iOS · 0.3.0").foregroundStyle(.secondary)
+                    Text("音理 iOS · 0.3.1").foregroundStyle(.secondary)
                     Text("已移除：USB 独占 / DLNA、悬浮窗歌词 / 状态栏歌词 / CarPlay、卡拉 OK 人声分离。")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("一起听对接 NeriPlayer-LTW 官方协议，可与安卓端、桌面端互通。")

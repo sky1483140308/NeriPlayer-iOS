@@ -22,10 +22,20 @@ struct MiniPlayer: View {
                 Text(app.currentTrack?.name ?? "未播放")
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
-                Text(app.currentTrack?.artist ?? "")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(app.currentTrack?.artist ?? "")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if app.currentTrack?.channelId == SourceRegistry.bilibiliId {
+                        Text("B站音源")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.pink)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.pink.opacity(0.14), in: Capsule())
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 

@@ -36,6 +36,10 @@ final class AppCoordinator: ObservableObject {
     private var activeAutoBiliCandidate: [String: (bvid: String, cid: String, title: String)] = [:]
     /// B 站自动换源候选缓存（key = "channelId:audioId"）
     private var autoBiliCache: [String: (bvid: String, cid: String, title: String)] = [:]
+    /// B 站自动换源已解析音频缓存（key = "channelId:audioId:bvid"，15 分钟有效）
+    private var autoBiliAudioCache: [String: (audio: ResolvedAudio, at: Date)] = [:]
+    /// B 站搜索原始结果短缓存（key = "query|durationFilter"，60 秒有效，用于失败重试/备用候选重解析提速）
+    private var biliSearchCache: [String: (items: [BiliVideo], at: Date)] = [:]
     /// 已解析但未使用的备用音频流（原版 PlaybackUrlCandidate：主候选失败时直接尝试）
     private var backupStreams: [String: [ResolvedAudio]] = [:]
     /// 连续播放失败计数（原版 consecutivePlayFailures，上限 MAX_CONSECUTIVE_FAILURES = 10）
@@ -47,6 +51,7 @@ final class AppCoordinator: ObservableObject {
     let ltw = LTWClient()
     let netease = NeteaseAPI.shared
     let bilibili = BilibiliAPI.shared
+    let youtube = YouTubeMusicAPI.shared
     let local = LocalLibrary()
 
     var currentSourceName: String { SourceRegistry.displayName(activeSource) }
@@ -91,6 +96,9 @@ final class AppCoordinator: ObservableObject {
             Task { @MainActor in self?.objectWillChange.send() }
         }.store(in: &cancellables)
         bilibili.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }.store(in: &cancellables)
+        youtube.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.objectWillChange.send() }
         }.store(in: &cancellables)
         ltw.onEvent = { [weak self] event in
@@ -560,6 +568,35 @@ final class AppCoordinator: ObservableObject {
             }
         }
 
+        if track.channelId == SourceRegistry.youtubeMusicId {
+            var lastFailure: StreamResolveFailure?
+            for attempt in 0..<2 {
+                if Task.isCancelled {
+                    return .failure(StreamResolveFailure(kind: .cancelled, message: "已取消"))
+                }
+                do {
+                    let resolved = try await youtube.resolveAudio(videoId: track.audioId)
+                    return .success(ResolvedAudio(url: resolved.url))
+                } catch is CancellationError {
+                    return .failure(StreamResolveFailure(kind: .cancelled, message: "已取消"))
+                } catch let error as YouTubeError {
+                    if case .loginRequired = error {
+                        return .failure(StreamResolveFailure(kind: .requiresLogin,
+                                                             message: error.localizedDescription))
+                    }
+                    lastFailure = StreamResolveFailure(kind: .unconfirmed, message: error.localizedDescription)
+                } catch {
+                    lastFailure = StreamResolveFailure(kind: .transient,
+                                                       message: "YouTube 解析失败：\(error.localizedDescription)")
+                }
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+            }
+            return .failure(lastFailure ?? StreamResolveFailure(kind: .unconfirmed,
+                                                                message: "YouTube 未返回可播放音频流"))
+        }
+
         var retryNumber = 0
         while true {
             if Task.isCancelled {
@@ -582,7 +619,37 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// 单轮网易云解析：按音质从高到低尝试 → 需要登录 / 仅试听 / 无版权时按原版顺序找替代源。
+    /// 单次请求某个音质（供首选音质与并发降级复用）。
+    private func fetchNeteaseLevel(track: Track, level: String) async -> NeteaseSingleOutcome {
+        do {
+            let attempt = try await netease.fetchPlayback(id: track.audioId, level: level)
+            switch attempt {
+            case .requiresLogin:
+                return .requiresLogin
+            case .success(let stream):
+                var url = stream.url
+                if url.hasPrefix("http://") {
+                    url = "https://" + url.dropFirst("http://".count)
+                }
+                let audio = ResolvedAudio(url: url,
+                                          notice: stream.isPreview ? "仅可试听片段" : nil,
+                                          isPreview: stream.isPreview)
+                return stream.isPreview ? .preview(audio) : .full(audio)
+            case .failure(let reason, let requiresPurchase):
+                return .failure(reason, requiresPurchase)
+            }
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            return .transient("网易云解析异常：\(error.localizedDescription)")
+        }
+    }
+
+    /// 单轮网易云解析（提速版）：
+    /// 1) 先只请求用户所选音质——网易云接口通常会自动降级返回当前账号可用的最高音质，
+    ///    不再像原版那样对 8 档音质逐个串行等待（无版权歌曲可省 7 次请求 ≈ 0.4~0.8s）；
+    /// 2) 首选音质明确不可播（无版权 / 无地址）时，其余音质**并发**降级，按优先级取结果；
+    /// 3) 需要登录 / 仅试听片段时立刻停止，转本地曲库 / B 站自动换源寻找完整版。
     private func resolveNeteaseOnce(for track: Track,
                                     allowAlternate: Bool,
                                     failedBiliCandidate: String?,
@@ -593,43 +660,58 @@ final class AppCoordinator: ObservableObject {
         var lastFailure: NeteasePlaybackFailureReason?
         var lastRequiresPurchase = false
 
-        qualityLoop: for (index, level) in candidates.enumerated() {
-            let isLast = index == candidates.count - 1
-            do {
-                let attempt = try await netease.fetchPlayback(id: track.audioId, level: level)
-                switch attempt {
+        if let firstLevel = candidates.first {
+            let firstOutcome = await fetchNeteaseLevel(track: track, level: firstLevel)
+            switch firstOutcome {
+            case .full(let audio):
+                return .success(audio)
+            case .preview(let audio):
+                previewFallback = audio
+            case .requiresLogin:
+                requiresLogin = true
+            case .failure(let reason, let purchase):
+                lastFailure = reason
+                lastRequiresPurchase = purchase
+            case .transient(let message):
+                return .failure(StreamResolveFailure(kind: .transient, message: message))
+            case .cancelled:
+                return .failure(StreamResolveFailure(kind: .cancelled, message: "已取消"))
+            }
+        }
+
+        if !requiresLogin, previewFallback == nil, lastFailure != nil, candidates.count > 1 {
+            let rest = Array(candidates.dropFirst())
+            let outcomes = await withTaskGroup(of: (Int, NeteaseSingleOutcome).self) { group in
+                for (idx, level) in rest.enumerated() {
+                    group.addTask { [weak self] in
+                        guard let self else { return (idx, NeteaseSingleOutcome.cancelled) }
+                        return (idx, await self.fetchNeteaseLevel(track: track, level: level))
+                    }
+                }
+                var collected: [(Int, NeteaseSingleOutcome)] = []
+                for await item in group { collected.append(item) }
+                return collected.sorted { $0.0 < $1.0 }
+            }
+            var fallbackFull: ResolvedAudio?
+            for (_, outcome) in outcomes {
+                switch outcome {
+                case .full(let audio):
+                    if fallbackFull == nil { fallbackFull = audio }
+                case .preview(let audio):
+                    if previewFallback == nil { previewFallback = audio }
                 case .requiresLogin:
                     requiresLogin = true
-                    if isLast { break qualityLoop }
-                case .success(let stream):
-                    var url = stream.url
-                    if url.hasPrefix("http://") {
-                        url = "https://" + url.dropFirst("http://".count)
-                    }
-                    let audio = ResolvedAudio(url: url,
-                                              notice: stream.isPreview ? "仅可试听片段" : nil,
-                                              isPreview: stream.isPreview)
-                    if !stream.isPreview {
-                        if index > 0 {
-                            statusMessage = "当前音质不可用，已自动降级到 \(stream.level ?? level)"
-                        }
-                        return .success(audio)
-                    }
-                    previewFallback = audio
-                    if isLast { break qualityLoop }
-                case .failure(let reason, let requiresPurchase):
+                case .failure(let reason, let purchase):
                     lastFailure = reason
-                    lastRequiresPurchase = requiresPurchase
-                    let retryLower = (reason == .noPermission || reason == .noPlayUrl)
-                    if !(retryLower && !isLast) { break qualityLoop }
-                }
-            } catch {
-                if error is CancellationError {
+                    lastRequiresPurchase = purchase
+                case .transient:
+                    break
+                case .cancelled:
                     return .failure(StreamResolveFailure(kind: .cancelled, message: "已取消"))
                 }
-                return .failure(StreamResolveFailure(kind: .transient,
-                                                     message: "网易云解析异常：\(error.localizedDescription)"))
+                if fallbackFull != nil { break }
             }
+            if let audio = fallbackFull { return .success(audio) }
         }
 
         var searchedAutoBili = false
@@ -656,7 +738,6 @@ final class AppCoordinator: ObservableObject {
         } else {
             kind = .transient
         }
-        // 原版：服务端明确无版权，但本次尝试过 B 站换源（搜索/网络可能瞬时失败），给一次重试机会
         if kind == .definitive && searchedAutoBili { kind = .unconfirmed }
 
         let message: String
@@ -695,10 +776,11 @@ final class AppCoordinator: ObservableObject {
         return nil
     }
 
-    /// B 站自动换源（原版 NeteaseFallbackResolver + selectNeteaseBiliSources）：
-    /// 3 组查询（歌名 歌手 / 歌手 歌名 / 歌名，各加「无损」），按候选得分排序取前 6；
-    /// 每个候选先取视频全部分 P，按「候选得分 + 分 P 得分」选最高分分 P，总分需 ≥ 70；
-    /// 主候选成功后继续解析最多 2 个备用候选，加入备用流列表。
+    /// B 站自动换源（原版 NeteaseFallbackResolver + selectNeteaseBiliSources 的并发提速版）：
+    /// - 上次命中的候选优先直接复用（15 分钟内已解析音频流瞬时返回）；
+    /// - 3 组查询（歌名 歌手 / 歌手 歌名 / 歌名，各加「无损」）**并发**搜索，合并去重后按候选得分降序；
+    /// - 候选最多 3 路**并发**解析（明文 pagelist 快路径 → 选分 P → playurl），任一候选成功立即采用并取消其余；
+    /// - 失败候选排除后重搜（播放中断刷新 / 换源失败重试路径）。
     private func resolveAutoBiliSource(for track: Track,
                                        failedBiliCandidate: String?,
                                        deferAlternates: Bool) async -> ResolvedAudio? {
@@ -706,91 +788,176 @@ final class AppCoordinator: ObservableObject {
         var visited = Set<String>()
         if let failed = failedBiliCandidate, !failed.isEmpty { visited.insert(failed) }
 
-        var primary: ResolvedAudio?
-        var fallbacks: [ResolvedAudio] = []
-        let fallbackLimit = failedBiliCandidate == nil ? AutoSourceSwitch.fallbackLimit
-                                                       : AutoSourceSwitch.fallbackLimit - 1
-
-        // 先尝试上次命中的候选（除非它正是本次播放失败的那个）
+        // 0. 上次命中的候选：优先复用未过期的音频地址缓存
         if let cached = autoBiliCache[key], !visited.contains(cached.bvid) {
             visited.insert(cached.bvid)
+            if let hit = cachedAutoBiliAudio(key: key, bvid: cached.bvid) {
+                return hit
+            }
             if let resolved = await resolveBiliCandidate(track: track, bvid: cached.bvid) {
-                if deferAlternates { return resolved }
-                primary = resolved
+                return resolved
             }
         }
 
         let queries = AutoSourceSwitch.buildQueries(for: track)
-        guard !queries.isEmpty || primary != nil else { return nil }
-        if primary == nil {
-            statusMessage = "网易云无完整音源，正在自动匹配 B 站音源…"
-        }
+        guard !queries.isEmpty else { return nil }
+        statusMessage = "网易云无完整音源，正在自动匹配 B 站音源…"
         let durationFilter = AutoSourceSwitch.durationFilter(durationMs: track.durationMs)
-        for query in queries {
-            let ranked = await rankedBiliCandidates(query: "\(query) 无损",
-                                                    track: track,
-                                                    durationFilter: durationFilter)
-            for candidate in ranked {
-                let ckey = candidate.bvid
-                if visited.contains(ckey) { continue }
-                visited.insert(ckey)
-                guard let resolved = await resolveBiliCandidate(track: track, bvid: ckey,
-                                                                searchCandidate: candidate) else { continue }
-                if deferAlternates { return resolved }
-                if primary == nil {
+
+        // 1. 多组查询并发搜索
+        var rankedAll: [BiliVideo] = []
+        var seenBvid = Set<String>()
+        await withTaskGroup(of: (Int, [BiliVideo]).self) { group in
+            for (idx, query) in queries.enumerated() {
+                group.addTask { [weak self] in
+                    guard let self else { return (idx, []) }
+                    let list = await self.rankedBiliCandidates(query: "\(query) 无损",
+                                                               track: track,
+                                                               durationFilter: durationFilter)
+                    return (idx, list)
+                }
+            }
+            var byOrder: [(Int, [BiliVideo])] = []
+            for await item in group { byOrder.append(item) }
+            byOrder.sort { $0.0 < $1.0 }
+            for (_, list) in byOrder {
+                for video in list where seenBvid.insert(video.bvid).inserted {
+                    rankedAll.append(video)
+                }
+            }
+        }
+
+        guard !rankedAll.isEmpty else { return nil }
+        rankedAll.sort { a, b in
+            let scoreA = AutoSourceSwitch.score(track: track, title: a.name, author: a.author,
+                                                durationSec: a.durationSeconds ?? 0)
+            let scoreB = AutoSourceSwitch.score(track: track, title: b.name, author: b.author,
+                                                durationSec: b.durationSeconds ?? 0)
+            return scoreA > scoreB
+        }
+        let pending = rankedAll.filter { !visited.contains($0.bvid) }
+        guard !pending.isEmpty else { return nil }
+        for item in pending { visited.insert(item.bvid) }
+
+        // 2. 并发解析候选（最多 3 路），第一个成功即返回
+        var primary: ResolvedAudio?
+        await withTaskGroup(of: ResolvedAudio?.self) { group in
+            var nextIndex = 0
+            var active = 0
+            let maxConcurrent = 3
+            while active < maxConcurrent && nextIndex < pending.count {
+                let cand = pending[nextIndex]
+                nextIndex += 1
+                active += 1
+                group.addTask { [weak self] in
+                    guard let self else { return nil }
+                    return await self.resolveBiliCandidate(track: track, bvid: cand.bvid,
+                                                           searchCandidate: cand)
+                }
+            }
+            while active > 0 {
+                guard let result = await group.next() else { break }
+                active -= 1
+                if let resolved = result {
                     primary = resolved
-                } else {
-                    fallbacks.append(resolved)
-                    if fallbacks.count >= fallbackLimit {
-                        primary?.alternates = fallbacks
-                        return primary
+                    group.cancelAll()
+                    break
+                }
+                if nextIndex < pending.count {
+                    let cand = pending[nextIndex]
+                    nextIndex += 1
+                    active += 1
+                    group.addTask { [weak self] in
+                        guard let self else { return nil }
+                        return await self.resolveBiliCandidate(track: track, bvid: cand.bvid,
+                                                               searchCandidate: cand)
                     }
                 }
             }
         }
-        if var p = primary {
-            p.alternates = fallbacks
-            return p
-        }
-        return nil
+        _ = deferAlternates
+        return primary
     }
 
     private func rankedBiliCandidates(query: String, track: Track, durationFilter: Int) async -> [BiliVideo] {
+        let cacheKey = "\(query)|\(durationFilter)"
+        if let entry = biliSearchCache[cacheKey], Date().timeIntervalSince(entry.at) < 60 {
+            return AutoSourceSwitch.rankCandidates(entry.items, for: track)
+        }
         var items: [BiliVideo] = []
         do {
             items = try await bilibili.search(keyword: query, page: 1, pageSize: 20, duration: durationFilter)
+        } catch is CancellationError {
+            return []
         } catch {
-            if error is CancellationError { return [] }
             items = []
         }
         if items.isEmpty && durationFilter != 0 {
             items = (try? await bilibili.search(keyword: query, page: 1, pageSize: 20, duration: 0)) ?? []
         }
+        if !items.isEmpty {
+            if biliSearchCache.count > 60 { biliSearchCache.removeAll() }
+            biliSearchCache[cacheKey] = (items: items, at: Date())
+        }
         return AutoSourceSwitch.rankCandidates(items, for: track)
     }
 
-    /// 解析单个 B 站候选：取分 P → 评分（≥70）→ 解析音频流 → 写入候选缓存。
+    private func cachedAutoBiliAudio(key: String, bvid: String) -> ResolvedAudio? {
+        let cacheKey = "\(key):\(bvid)"
+        guard let entry = autoBiliAudioCache[cacheKey],
+              Date().timeIntervalSince(entry.at) < 900 else {
+            autoBiliAudioCache[cacheKey] = nil
+            return nil
+        }
+        return entry.audio
+    }
+
+    /// 解析单个 B 站候选：
+    /// 快路径：明文 `/x/player/pagelist`（~0.09s，无需 wbi 签名）替代 `wbi/view`（~0.16s + 签名），
+    /// 标题/UP 主直接复用搜索结果；分 P 评分（≥70）→ 解析音频流 → 写入候选与音频缓存。
     private func resolveBiliCandidate(track: Track, bvid: String,
                                       searchCandidate: BiliVideo? = nil) async -> ResolvedAudio? {
+        if Task.isCancelled { return nil }
+        let key = trackKey(track)
+        if let hit = cachedAutoBiliAudio(key: key, bvid: bvid) { return hit }
         do {
-            let info = try await bilibili.videoPages(bvid: bvid)
-            let candidate = searchCandidate ?? BiliVideo(bvid: bvid, name: info.title, author: info.ownerName,
+            var infoTitle = ""
+            var ownerName = ""
+            var pages: [BilibiliAPI.VideoPageInfo] = []
+            var usedFastPath = false
+            if let cand = searchCandidate {
+                let fastPages = (try? await bilibili.pagelist(bvid: bvid)) ?? []
+                if !fastPages.isEmpty {
+                    infoTitle = cand.name
+                    ownerName = cand.author
+                    pages = fastPages
+                    usedFastPath = true
+                }
+            }
+            if !usedFastPath {
+                let info = try await bilibili.videoPages(bvid: bvid)
+                infoTitle = info.title
+                ownerName = info.ownerName
+                pages = info.pages
+            }
+            if Task.isCancelled { return nil }
+            let candidate = searchCandidate ?? BiliVideo(bvid: bvid, name: infoTitle, author: ownerName,
                                                          coverUrl: nil,
-                                                         durationSeconds: info.pages.first?.durationSec)
-            guard !info.pages.isEmpty,
+                                                         durationSeconds: pages.first?.durationSec)
+            guard !pages.isEmpty,
                   let match = AutoSourceSwitch.selectPage(track: track, candidate: candidate,
-                                                          videoTitle: info.title, ownerName: info.ownerName,
-                                                          pages: info.pages),
+                                                          videoTitle: infoTitle, ownerName: ownerName,
+                                                          pages: pages),
                   match.score >= AutoSourceSwitch.minAcceptScore else { return nil }
             let resolved = try await bilibili.resolveStreams(bvid: bvid, cid: match.page.cid)
+            if Task.isCancelled { return nil }
             guard let url = resolved.urls.first, !url.isEmpty else { return nil }
-            let key = trackKey(track)
-            autoBiliCache[key] = (bvid: bvid, cid: match.page.cid, title: info.title)
+            autoBiliCache[key] = (bvid: bvid, cid: match.page.cid, title: infoTitle)
             var audio = ResolvedAudio(url: url,
                                       sourceLabel: "B站音源",
                                       autoBiliBvid: bvid,
                                       autoBiliCid: match.page.cid,
-                                      autoBiliTitle: info.title)
+                                      autoBiliTitle: infoTitle)
             // 同一音频流的备用 CDN 地址（原版 candidateUrls / fallbackCandidates）
             audio.alternates = resolved.urls.dropFirst().map {
                 ResolvedAudio(url: $0,
@@ -798,9 +965,12 @@ final class AppCoordinator: ObservableObject {
                               biliCid: resolved.cid,
                               autoBiliBvid: bvid,
                               autoBiliCid: match.page.cid,
-                              autoBiliTitle: info.title)
+                              autoBiliTitle: infoTitle)
             }
+            autoBiliAudioCache["\(key):\(bvid)"] = (audio: audio, at: Date())
             return audio
+        } catch is CancellationError {
+            return nil
         } catch {
             return nil
         }
@@ -837,6 +1007,10 @@ final class AppCoordinator: ObservableObject {
             if self.refreshAttempts < 1 {
                 self.refreshAttempts += 1
                 let failedBili = self.activeAutoBiliCandidate[key]?.bvid
+                if let failedBili {
+                    self.autoBiliAudioCache["\(key):\(failedBili)"] = nil
+                    if self.autoBiliCache[key]?.bvid == failedBili { self.autoBiliCache[key] = nil }
+                }
                 let result = await self.resolveStream(for: track, failedBiliCandidate: failedBili)
                 if case .success(let audio) = result, !Task.isCancelled {
                     self.consecutivePlayFailures = 0
@@ -955,6 +1129,23 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    /// 播放一批 YouTube Music 歌曲
+    func play(youtube items: [YouTubeTrack], startAt index: Int = 0) async {
+        guard !items.isEmpty else { return }
+        queue = items.map { $0.track }
+        currentIndex = min(max(0, index), queue.count - 1)
+        guard let track = currentTrack else { return }
+        startTask?.cancel()
+        startTask = Task { [weak self] in
+            guard let self else { return }
+            let ok = await self.startLocal(track: track, startAtMs: 0, shouldPlay: true)
+            guard ok, self.ltw.isInRoom, let cur = self.currentTrack else { return }
+            self.ltw.sendSetTrack(track: cur, queue: self.queue, currentIndex: self.currentIndex,
+                                  positionMs: 0, shouldPlay: true,
+                                  repeatMode: self.repeatMode, shuffleEnabled: self.shuffleEnabled)
+        }
+    }
+
     func loadLyrics(for track: Track) async {
         guard track.channelId == SourceRegistry.neteaseId else {
             lyrics = []
@@ -991,7 +1182,16 @@ struct RecentPlay: Codable, Identifiable, Equatable {
 }
 
 // MARK: - 多源解析结果
-private struct ResolvedAudio {
+private enum NeteaseSingleOutcome: Sendable {
+    case full(ResolvedAudio)
+    case preview(ResolvedAudio)
+    case requiresLogin
+    case failure(NeteasePlaybackFailureReason, Bool)
+    case transient(String)
+    case cancelled
+}
+
+private struct ResolvedAudio: Sendable {
     var url: String
     var sourceLabel: String? = nil
     var notice: String? = nil

@@ -21,7 +21,7 @@ struct NeteaseSong: Codable, Identifiable, Hashable {
 }
 
 // MARK: - 播放地址解析结果（对齐原版 NeteasePlaybackResponseParser）
-enum NeteasePlaybackFailureReason: Equatable {
+enum NeteasePlaybackFailureReason: Equatable, Sendable {
     case noPermission
     case noPlayUrl
     case unknown

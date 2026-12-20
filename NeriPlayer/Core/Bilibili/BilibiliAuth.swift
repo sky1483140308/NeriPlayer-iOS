@@ -14,6 +14,8 @@ final class BilibiliAuth: ObservableObject {
     private let storeKey = "bili_auth_cookies"
     private let session: URLSession
     private var cookies: [String: String] = [:]
+    /// 设备指纹请求去重：多个并发请求同时缺 buvid3 时只发一次 spi
+    private var fingerprintTask: Task<Void, Never>?
 
     init() {
         self.session = URLSession.shared
@@ -113,7 +115,23 @@ final class BilibiliAuth: ObservableObject {
     }
 
     /// 匿名设备指纹（buvid3/buvid4），降低 B站风控概率。
+    /// 并发去重：换源时 3 组搜索并发触发时只请求一次 spi。
     func ensureFingerprintCookies() async {
+        if !(cookies["buvid3"] ?? "").isEmpty { return }
+        if let running = fingerprintTask {
+            await running.value
+            return
+        }
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.fetchFingerprintCookies()
+        }
+        fingerprintTask = task
+        await task.value
+        fingerprintTask = nil
+    }
+
+    private func fetchFingerprintCookies() async {
         if !(cookies["buvid3"] ?? "").isEmpty { return }
         guard let url = URL(string: "https://api.bilibili.com/x/frontend/finger/spi") else { return }
         var req = URLRequest(url: url)

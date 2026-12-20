@@ -5,6 +5,52 @@ struct MiniPlayer: View {
     @EnvironmentObject var app: AppCoordinator
     var onExpand: () -> Void
 
+    @State private var dragX: CGFloat = 0
+    @State private var dragY: CGFloat = 0
+
+    /// 音源徽标：自动换源/本地音源标签，或当前曲目自身音源（B站 / YouTube）
+    private var audioBadge: String? {
+        if let label = app.activeAudioSourceLabel, !label.isEmpty { return label }
+        let channel = app.currentTrack?.channelId
+        if channel == SourceRegistry.bilibiliId { return "B站音源" }
+        if channel == SourceRegistry.youtubeMusicId { return "YouTube" }
+        return nil
+    }
+
+    /// 迷你播放栏手势：
+    /// - 左滑下一首 / 右滑上一首（带轻微跟手位移）
+    /// - 上滑展开全屏播放页
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .local)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if abs(dx) >= abs(dy), abs(dx) > 8 {
+                    dragX = dx * 0.22
+                    dragY = 0
+                } else if dy < -8 {
+                    dragX = 0
+                    dragY = dy * 0.16
+                } else {
+                    dragX = 0
+                    dragY = 0
+                }
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    dragX = 0
+                    dragY = 0
+                }
+                if dy < -26 && abs(dy) > abs(dx) {
+                    onExpand()
+                } else if abs(dx) > 54 && abs(dx) > abs(dy) {
+                    if dx < 0 { app.skipNext() } else { app.skipPrevious() }
+                }
+            }
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             AsyncImage(url: URL(string: app.currentTrack?.coverUrl ?? "")) { image in
@@ -27,8 +73,7 @@ struct MiniPlayer: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    if let badge = app.activeAudioSourceLabel
-                        ?? (app.currentTrack?.channelId == SourceRegistry.bilibiliId ? "B站音源" : nil) {
+                    if let badge = audioBadge {
                         Text(badge)
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.pink)
@@ -75,10 +120,13 @@ struct MiniPlayer: View {
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
         )
         .shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 2)
+        .offset(x: dragX, y: dragY)
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture(perform: onExpand)
+        .simultaneousGesture(swipeGesture)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("打开播放页")
+        .accessibilityHint("左右轻扫切换歌曲，上滑展开播放页")
     }
 }
 

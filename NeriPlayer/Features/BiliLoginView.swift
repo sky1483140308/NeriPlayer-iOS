@@ -83,6 +83,7 @@ struct BiliLoginView: View {
                 }
             }
         }
+        .swipeBackToDismiss()
     }
 
     // MARK: - Logged in

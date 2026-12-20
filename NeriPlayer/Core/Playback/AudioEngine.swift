@@ -123,6 +123,19 @@ final class AudioEngine: ObservableObject {
     /// 扩展名 .m4s AVFoundation 也不识别。对齐安卓原版 ConditionalHttpDataSourceFactory：
     /// 注入 Referer / UA / Cookie，并通过 AVURLAsset 选项声明 MP4 MIME 类型。
     private static func makePlayerItem(url: URL) -> AVPlayerItem {
+        // YouTube 音频流（googlevideo.com）：带 Referer/Origin/UA 提高 CDN 兼容性，
+        // 音频为 m4a/AAC（audio/mp4）时 AVFoundation 原生可播。
+        if PlaybackHTTP.isYouTubeStream(url: url) {
+            let headers: [String: String] = [
+                "Referer": "https://music.youtube.com/",
+                "Origin": "https://music.youtube.com",
+                "User-Agent": PlaybackHTTP.browserUA
+            ]
+            let asset = AVURLAsset(url: url, options: [
+                "AVURLAssetHTTPHeaderFieldsKey": headers
+            ])
+            return AVPlayerItem(asset: asset)
+        }
         guard PlaybackHTTP.isBilibiliStream(url: url) else {
             return AVPlayerItem(url: url)
         }
@@ -260,6 +273,12 @@ enum PlaybackHTTP {
         if biliStreamSuffixes.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return true }
         if host.hasSuffix("hdslb.com") || host.hasSuffix("bilibili.com") { return true }
         return isBilibiliAkamaiHost(host)
+    }
+
+    static func isYouTubeStream(url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "googlevideo.com" || host.hasSuffix(".googlevideo.com")
+            || host == "youtube.com" || host.hasSuffix(".youtube.com")
     }
 
     static func isBilibiliAkamaiHost(_ rawHost: String?) -> Bool {

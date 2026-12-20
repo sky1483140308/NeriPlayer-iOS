@@ -13,11 +13,13 @@ struct SearchView: View {
     @State private var songs: [NeteaseSong] = []
     @State private var collections: [Playlist] = []
     @State private var biliVideos: [BiliVideo] = []
+    @State private var ytTracks: [YouTubeTrack] = []
 
     @State private var searchTask: Task<Void, Never>?
     @State private var selectedPlaylist: Playlist?
     @State private var isSearching = false
     @State private var showBiliLogin = false
+    @State private var showYouTubeLogin = false
 
     // 探索页（空关键词）
     @State private var history: [String] = []
@@ -39,10 +41,12 @@ struct SearchView: View {
     private let sources: [(id: String, title: String)] = [
         (SourceRegistry.neteaseId, "网易云"),
         (SourceRegistry.bilibiliId, "哔哩哔哩"),
+        (SourceRegistry.youtubeMusicId, "YouTube"),
         ("link", "链接")
     ]
 
     private var isBili: Bool { source == SourceRegistry.bilibiliId }
+    private var isYouTube: Bool { source == SourceRegistry.youtubeMusicId }
     private var isLink: Bool { source == linkSource }
     private var trimmedKeyword: String { keyword.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -70,6 +74,17 @@ struct SearchView: View {
                             emptyRow("没有找到相关视频")
                         } else {
                             biliResultList
+                        }
+                    } else if isYouTube {
+                        youtubeAccountBar
+                        if trimmedKeyword.isEmpty {
+                            placeholderInfo("搜索 YouTube Music", "输入关键词搜索 YouTube Music 歌曲，点击即可播放音频流\n（游客可用；播放被风控时登录账号即可）")
+                        } else if isSearching && ytTracks.isEmpty {
+                            loadingRow
+                        } else if ytTracks.isEmpty {
+                            emptyRow("没有找到相关 YouTube Music 歌曲")
+                        } else {
+                            youtubeResultList
                         }
                     } else {
                         if trimmedKeyword.isEmpty {
@@ -145,6 +160,7 @@ struct SearchView: View {
     private var searchPlaceholder: String {
         if isLink { return "粘贴链接" }
         if isBili { return "搜索 B站视频" }
+        if isYouTube { return "搜索 YouTube Music 歌曲" }
         return "搜索关键词"
     }
 
@@ -157,6 +173,8 @@ struct SearchView: View {
                     Text(item.title)
                         .font(.subheadline.weight(source == item.id ? .semibold : .regular))
                         .foregroundStyle(source == item.id ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                         .frame(maxWidth: .infinity)
                         .frame(height: 36)
                         .background(source == item.id ? Color(.systemBackground) : Color.clear, in: Capsule())
@@ -177,6 +195,7 @@ struct SearchView: View {
         songs = []
         collections = []
         biliVideos = []
+        ytTracks = []
         isSearching = false
         linkStatus = ""
         linkError = false
@@ -510,12 +529,99 @@ struct SearchView: View {
         await app.play(bilibili: biliVideos, startAt: idx)
     }
 
+    // MARK: - YouTube Music
+    private var youtubeAccountBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: app.youtube.isLoggedIn ? "checkmark.circle.fill" : "play.rectangle.fill")
+                .font(.caption)
+                .foregroundStyle(app.youtube.isLoggedIn ? Color.green : Color.red.opacity(0.75))
+            if app.youtube.isLoggedIn {
+                Text("已登录 YouTube Music（\(app.youtube.savedCookieCount) 个 Cookie）")
+                    .font(.caption)
+                    .lineLimit(1)
+            } else {
+                Text("未登录 YouTube（游客可搜索/播放，被风控时请登录）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button(app.youtube.isLoggedIn ? "切换账号" : "登录 YouTube") {
+                showYouTubeLogin = true
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .sheet(isPresented: $showYouTubeLogin) {
+            YouTubeLoginView().environmentObject(app)
+        }
+    }
+
+    private var youtubeResultList: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(ytTracks) { item in
+                youtubeRow(item)
+                Divider().padding(.leading, 76)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 16)
+    }
+
+    private func youtubeRow(_ item: YouTubeTrack) -> some View {
+        HStack(spacing: 12) {
+            coverThumb(item.coverUrl, placeholder: "play.rectangle.fill", width: 56, height: 56)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).font(.subheadline).lineLimit(2)
+                Text(albumLine(item))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let sec = item.durationSeconds, sec > 0 {
+                    Text(formatDuration(sec))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Spacer()
+            Button {
+                Task { await playYoutube(item) }
+            } label: {
+                Image(systemName: "play.circle").font(.title3)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Task { await playYoutube(item) }
+        }
+    }
+
+    private func albumLine(_ item: YouTubeTrack) -> String {
+        var parts = [item.artist]
+        if let album = item.album, !album.isEmpty, album != item.artist {
+            parts.append(album)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func playYoutube(_ item: YouTubeTrack) async {
+        recordHistory(trimmedKeyword)
+        let idx = ytTracks.firstIndex(where: { $0.videoId == item.videoId }) ?? 0
+        await app.play(youtube: ytTracks, startAt: idx)
+    }
+
     // MARK: - 链接解析
     private var linkPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("粘贴链接播放")
                 .font(.headline)
-            Text("支持网易云歌曲/歌单链接、纯数字歌曲 ID、B站视频链接或 BV 号。")
+            Text("支持网易云歌曲/歌单链接、纯数字歌曲 ID、B站视频链接或 BV 号、YouTube 视频链接（youtube.com/watch?v= / youtu.be / music.youtube.com）或 11 位视频 ID。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ZStack(alignment: .topLeading) {
@@ -575,6 +681,19 @@ struct SearchView: View {
                 await app.play(bilibili: [video], startAt: 0)
             } catch {
                 linkStatus = "B站解析失败：\(error.localizedDescription)"
+                linkError = true
+            }
+            return
+        }
+
+        if let ytId = YouTubeMusicAPI.extractVideoId(from: raw) {
+            linkStatus = "正在解析 YouTube 视频…"
+            do {
+                let info = try await app.youtube.fetchVideoInfo(videoId: ytId)
+                linkStatus = "正在播放：\(info.title) - \(info.artist)"
+                await app.play(youtube: [info], startAt: 0)
+            } catch {
+                linkStatus = "YouTube 解析失败：\(error.localizedDescription)"
                 linkError = true
             }
             return
@@ -670,7 +789,7 @@ struct SearchView: View {
 
     private func placeholderInfo(_ title: String, _ subtitle: String) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: isBili ? "play.rectangle" : "magnifyingglass")
+            Image(systemName: isBili || isYouTube ? "play.rectangle" : "magnifyingglass")
                 .font(.system(size: 40))
                 .foregroundStyle(.tertiary)
             Text(title).font(.headline).foregroundStyle(.secondary)
@@ -734,6 +853,7 @@ struct SearchView: View {
             songs = []
             collections = []
             biliVideos = []
+            ytTracks = []
             isSearching = false
             return
         }
@@ -753,6 +873,7 @@ struct SearchView: View {
                             biliVideos = found
                             songs = []
                             collections = []
+                            ytTracks = []
                             isSearching = false
                         }
                     }
@@ -761,6 +882,31 @@ struct SearchView: View {
                         await MainActor.run {
                             isSearching = false
                             app.statusMessage = "搜索失败：\(error.localizedDescription)"
+                        }
+                    }
+                }
+                return
+            }
+
+            if currentSource == SourceRegistry.youtubeMusicId {
+                await MainActor.run { isSearching = true }
+                do {
+                    let found = try await app.youtube.search(keyword: q)
+                    if !Task.isCancelled {
+                        await MainActor.run {
+                            ytTracks = found
+                            songs = []
+                            collections = []
+                            biliVideos = []
+                            isSearching = false
+                        }
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        await MainActor.run {
+                            isSearching = false
+                            ytTracks = []
+                            app.statusMessage = "YouTube 搜索失败：\(error.localizedDescription)"
                         }
                     }
                 }

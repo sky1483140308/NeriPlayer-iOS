@@ -11,9 +11,50 @@ struct PlayerView: View {
     @State private var page = 0
     @State private var dragMs: Double?
     @State private var showQueue = false
+    /// 全屏播放页下滑收起手势的跟手位移
+    @State private var dismissOffset: CGFloat = 0
+    @State private var isPullingDown = false
 
     private var track: Track? { app.currentTrack }
     private var durationMs: Int64 { max(0, Int64(track?.durationMs ?? 0)) }
+
+    /// 下滑收起：封面页可全屏任意位置下拉；歌词页仅允许从顶部区域（含标题栏）开始下拉，
+    /// 避免拦截歌词列表的纵向滚动；横向拖动（封面/歌词翻页、进度条）不触发。
+    private var pullDownGesture: some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .local)
+            .onChanged { value in
+                let dy = value.translation.height
+                let dx = value.translation.width
+                let allow = page == 0 || value.startLocation.y < 150
+                guard allow, dy > 0, dy > abs(dx) * 1.15 else {
+                    if isPullingDown {
+                        isPullingDown = false
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            dismissOffset = 0
+                        }
+                    }
+                    return
+                }
+                isPullingDown = true
+                dismissOffset = dy
+            }
+            .onEnded { value in
+                let dy = value.translation.height
+                let dx = value.translation.width
+                let shouldDismiss = isPullingDown && dy > 110 && dy > abs(dx) * 1.15
+                isPullingDown = false
+                if shouldDismiss {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        dismissOffset = 0
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        dismissOffset = 0
+                    }
+                }
+            }
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -33,7 +74,11 @@ struct PlayerView: View {
 
                     bottomControls
                 }
+                .offset(y: max(0, dismissOffset))
+                .scaleEffect(1 - min(max(0, dismissOffset) / 1800, 0.08), anchor: .top)
             }
+            .background(Color.black.opacity(Double(min(max(0, dismissOffset) / 500, 0.45))))
+            .simultaneousGesture(pullDownGesture)
             .clipped()
         }
         .onChange(of: track?.stableKey) { _ in
@@ -145,6 +190,9 @@ struct PlayerView: View {
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .shadow(color: Color.black.opacity(0.22), radius: 22, x: 0, y: 10)
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .onTapGesture(count: 2) {
+                app.togglePlay()
+            }
             .onTapGesture {
                 withAnimation(.easeInOut(duration: 0.22)) { page = 1 }
             }
@@ -408,7 +456,9 @@ struct PlayerView: View {
                 }
             }
         }
+        .swipeBackToDismiss()
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 

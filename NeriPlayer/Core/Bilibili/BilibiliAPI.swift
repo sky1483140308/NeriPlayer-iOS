@@ -17,6 +17,7 @@ final class BilibiliAPI: ObservableObject {
     private let session = URLSession.shared
     private var mixinKey: String?
     private var mixinFetchedAt: Date?
+    private var mixinTask: Task<String, Error>?
     private var cancellables = Set<AnyCancellable>()
 
     private let webUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -33,6 +34,13 @@ final class BilibiliAPI: ObservableObject {
         auth.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.objectWillChange.send() }
         }.store(in: &cancellables)
+    }
+
+    // MARK: - Warm up
+    /// 启动时预热 wbi mixinKey 与设备指纹，避免首次换源时多出一次 nav/spi 请求延迟。
+    func warmUp() async {
+        await auth.ensureFingerprintCookies()
+        _ = try? await getMixinKey()
     }
 
     // MARK: - Search
@@ -60,16 +68,14 @@ final class BilibiliAPI: ObservableObject {
     /// 对齐原版 BiliClient.getAllAudioStreams：DASH 音轨（含 dolby / flac 兜底），空音轨重试 3 次，
     /// 仍为空则退回 html5/mp4 整段流。
     func resolveStreams(bvid: String, cid: String? = nil) async throws -> (cid: String?, urls: [String]) {
+        // 不传 cid 时用明文 pagelist（无需 wbi 签名，实测约 0.09s）
         var realCid = (cid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if realCid.isEmpty {
-            let list = try await wbiGet("/x/player/pagelist", params: ["bvid": bvid])
-            try checkCode(list, fallback: "获取 B站分P信息失败")
-            guard let pages = list["data"] as? [[String: Any]],
-                  let first = pages.first,
-                  let c = (first["cid"] as? NSNumber)?.int64Value else {
+            let pages = try await pagelist(bvid: bvid)
+            guard let first = pages.first, !first.cid.isEmpty else {
                 throw BiliError.server("该视频没有可播放的分 P")
             }
-            realCid = String(c)
+            realCid = first.cid
         }
 
         let params = Self.dashPlayParams(bvid: bvid, cid: realCid)
@@ -189,6 +195,42 @@ final class BilibiliAPI: ObservableObject {
         let durationSec: Int
     }
 
+    /// 轻量明文分 P 列表（`/x/player/pagelist`，无需 wbi 签名 / mixinKey，实测 ~0.09s）：
+    /// 返回每条分 P 的 cid、part 标题与时长，自动换源选页直接用搜索结果标题+UP 主评分即可，
+    /// 省掉 `/x/web-interface/wbi/view` 的签名与请求耗时。
+    func pagelist(bvid: String) async throws -> [VideoPageInfo] {
+        guard var comps = URLComponents(string: "https://api.bilibili.com/x/player/pagelist") else {
+            throw BiliError.badURL
+        }
+        comps.queryItems = [URLQueryItem(name: "bvid", value: bvid)]
+        guard let url = comps.url else { throw BiliError.badURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(webUA, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        let cookie = auth.cookieHeader ?? ""
+        if !cookie.isEmpty { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status >= 200, status < 300 else {
+            throw BiliError.server("B站分P接口返回 HTTP \(status)")
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw BiliError.badResponse
+        }
+        try checkCode(json, fallback: "获取B站分P信息失败")
+        guard let arr = json["data"] as? [[String: Any]] else { return [] }
+        var pages: [VideoPageInfo] = []
+        for p in arr {
+            guard let c = (p["cid"] as? NSNumber)?.int64Value, c > 0 else { continue }
+            let part = stripHTML(p["part"] as? String ?? "")
+            let dur = parseDuration(p["duration"]) ?? 0
+            pages.append(VideoPageInfo(cid: String(c), part: part, durationSec: dur))
+        }
+        return pages
+    }
+
     /// 调用 `/x/web-interface/view` 获取视频标题、UP 主与全部分 P（cid / 分 P 标题 / 时长）。
     func videoPages(bvid: String) async throws -> (title: String, ownerName: String, pages: [VideoPageInfo]) {
         let data = try await wbiGet("/x/web-interface/wbi/view", params: ["bvid": bvid])
@@ -292,8 +334,24 @@ final class BilibiliAPI: ObservableObject {
         }
     }
 
-    /// 获取 wbi mixin key（带缓存 30 分钟）
+    /// 获取 wbi mixin key（带 30 分钟缓存 + 并发去重，避免并发换源时重复请求 nav）
     private func getMixinKey() async throws -> String {
+        if let cached = mixinKey, let at = mixinFetchedAt, Date().timeIntervalSince(at) < 1800 {
+            return cached
+        }
+        if let task = mixinTask {
+            return try await task.value
+        }
+        let task = Task<String, Error> { [weak self] in
+            guard let self else { throw BiliError.badResponse }
+            return try await self.fetchMixinKey()
+        }
+        mixinTask = task
+        defer { mixinTask = nil }
+        return try await task.value
+    }
+
+    private func fetchMixinKey() async throws -> String {
         if let cached = mixinKey, let at = mixinFetchedAt, Date().timeIntervalSince(at) < 1800 {
             return cached
         }
@@ -379,7 +437,7 @@ final class BilibiliAPI: ObservableObject {
 }
 
 // MARK: - Model
-struct BiliVideo: Identifiable, Hashable {
+struct BiliVideo: Identifiable, Hashable, Sendable {
     let bvid: String
     let name: String
     let author: String

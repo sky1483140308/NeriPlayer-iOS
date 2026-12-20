@@ -48,6 +48,8 @@ struct ContentView: View {
             if app.bilibili.auth.isLoggedIn {
                 await app.bilibili.auth.refreshProfile()
             }
+            // 预热 B站设备指纹与 wbi mixinKey，首次自动换源少一次 nav/spi 请求延迟。
+            await app.bilibili.warmUp()
         }
         .overlay(alignment: .top) {
             if !app.statusMessage.isEmpty {
@@ -57,6 +59,7 @@ struct ContentView: View {
                     .background(.regularMaterial, in: Capsule())
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
+                    .onTapGesture { app.statusMessage = "" }
                     .onAppear {
                         Task {
                             try? await Task.sleep(nanoseconds: 3_000_000_000)

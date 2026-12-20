@@ -31,6 +31,7 @@ struct PlaylistDetailView: View {
             }
             .task { await load() }
         }
+        .swipeBackToDismiss()
     }
 
     private func detailContent(_ d: PlaylistDetail) -> some View {
@@ -159,5 +160,6 @@ struct RankingDetailView: View {
                 detail = try? await app.netease.playlistDetail(id: ranking.id)
             }
         }
+        .swipeBackToDismiss()
     }
 }

@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Track
 /// 对齐原版 NeriPlayer 的 `ListenTogetherTrack`（modules/model/.../track/ListenTogetherTrack.kt）。
 /// 必填字段：stableKey / channelId / audioId / name / artist。
-struct Track: Codable, Equatable, Identifiable, Hashable {
+struct Track: Codable, Equatable, Identifiable, Hashable, Sendable {
     var stableKey: String
     var channelId: String
     var audioId: String
@@ -124,6 +124,23 @@ struct Track: Codable, Equatable, Identifiable, Hashable {
             name: name,
             artist: artist
         )
+        t.coverUrl = coverUrl
+        t.durationMs = durationMs
+        return t
+    }
+
+    /// YouTube Music 曲目：audioId = videoId。
+    static func youtubeMusic(videoId: String, name: String, artist: String,
+                             album: String? = nil, durationMs: Int? = nil,
+                             coverUrl: String? = nil) -> Track {
+        var t = Track(
+            stableKey: makeStableKey(channelId: SourceRegistry.youtubeMusicId, audioId: videoId),
+            channelId: SourceRegistry.youtubeMusicId,
+            audioId: videoId,
+            name: name,
+            artist: artist
+        )
+        t.album = album
         t.coverUrl = coverUrl
         t.durationMs = durationMs
         return t
@@ -363,14 +380,16 @@ struct StateResponse: Decodable {
 enum SourceRegistry {
     static let neteaseId = "netease"
     static let bilibiliId = "bilibili"
+    static let youtubeMusicId = "youtubeMusic"
     static let localId = "local"
 
     static func displayName(_ id: String) -> String {
         switch id {
-        case neteaseId: return "网易云音乐"
-        case bilibiliId: return "哔哩哔哩"
-        case localId:   return "本地音乐"
-        default:        return id
+        case neteaseId:      return "网易云音乐"
+        case bilibiliId:     return "哔哩哔哩"
+        case youtubeMusicId: return "YouTube Music"
+        case localId:        return "本地音乐"
+        default:             return id
         }
     }
 }

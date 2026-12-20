@@ -75,6 +75,7 @@ struct LoginView: View {
                 }
             }
         }
+        .swipeBackToDismiss()
     }
 
     // MARK: - 扫码登录

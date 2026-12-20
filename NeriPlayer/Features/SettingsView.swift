@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var eqEnabled = false
     @State private var showLogin = false
     @State private var showBiliLogin = false
+    @State private var showYouTubeLogin = false
 
     var body: some View {
         NavigationStack {
@@ -19,9 +20,10 @@ struct SettingsView: View {
                     )) {
                         Text("网易云音乐").tag(SourceRegistry.neteaseId)
                         Text("哔哩哔哩").tag(SourceRegistry.bilibiliId)
+                        Text("YouTube Music").tag(SourceRegistry.youtubeMusicId)
                         Text("本地音乐").tag(SourceRegistry.localId)
                     }
-                    Text("对齐音理音理：网易云为在线主音源（登录 / 每日推荐 / 私人漫游 / 雷达歌单 / 歌单 / 排行榜 / 分类歌单 / 逐字歌词）；B站音源在「探索」页切换到哔哩哔哩，可搜视频并播放音频流（wbi 签名，支持扫码 / 网页登录 / Cookie 登录）；本地音乐用「音乐库」导入。YouTube Music 暂未接入。")
+                    Text("对齐音理音理：已接入网易云、哔哩哔哩、YouTube Music 与本地音乐。网易云为在线主音源（登录 / 每日推荐 / 私人漫游 / 雷达歌单 / 歌单 / 排行榜 / 分类歌单 / 逐字歌词）；B站与 YouTube Music 在「探索」页切换到对应音源即可搜索并播放音频流（均支持网页登录 / 粘贴 Cookie 登录）；本地音乐用「音乐库」导入。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -39,7 +41,7 @@ struct SettingsView: View {
                     )) {
                         Label("网易云无法播放时优先匹配本地曲库", systemImage: "internaldrive")
                     }
-                    Text("对齐安卓原版的多源兜底策略：① 先从所选音质逐级降级（最高 → 标准）尝试，仅试听片段也继续降级找完整版；② 仍无完整音源（无版权 / 会员 / 仅试听）时，先匹配本地曲库（时长相差 ≤ 8 秒且歌名/歌手一致），再自动到 B 站按「歌名 歌手 / 歌手 歌名 / 歌名 + 无损」搜索，按标题命中 55 分、歌手命中 25 分、时长接近 30/22/12 分打分（总分 ≥ 70 才采用），并自动选择最匹配的分 P；主候选外最多再缓存 2 个备用流。③ 队列里的歌曲保持网易云身份不变，歌词/封面/一起听身份不受影响，仅音频来自替代源，播放栏显示「B站音源 / 本地音源」标记。④ B站音频流（bilivideo.com / bilivideo.cn / mountaintoys.cn / upos akamai）会按原版注入 Referer + 浏览器 UA（登录后含 Cookie）并声明 MP4 MIME，避免 CDN 403；多个 CDN 候选地址按 upos → bilivideo → mountaintoys 排序依次兜底。⑤ 网络等瞬时失败按 250ms×n 退避最多重试 5 次；播放中断会先用备用流或重新解析地址从未播完的位置续播；彻底无法播放时自动下一首，连续失败 10 次才停止。")
+                    Text("对齐安卓原版的多源兜底策略：① 先从所选音质逐级降级（最高 → 标准）尝试，仅试听片段也继续降级找完整版；② 仍无完整音源（无版权 / 会员 / 仅试听）时，先匹配本地曲库（时长相差 ≤ 8 秒且歌名/歌手一致），再自动到 B 站按「歌名 歌手 / 歌手 歌名 / 歌名 + 无损」搜索，按标题命中 55 分、歌手命中 25 分、时长接近 30/22/12 分打分（总分 ≥ 70 才采用），并自动选择最匹配的分 P；主候选外最多再缓存 2 个备用流。③ 队列里的歌曲保持网易云身份不变，歌词/封面/一起听身份不受影响，仅音频来自替代源，播放栏显示「B站音源 / 本地音源」标记。④ B站音频流（bilivideo.com / bilivideo.cn / mountaintoys.cn / upos akamai）会按原版注入 Referer + 浏览器 UA（登录后含 Cookie）并声明 MP4 MIME，避免 CDN 403；多个 CDN 候选地址按 upos → bilivideo → mountaintoys 排序依次兜底。⑤ 网络等瞬时失败按 250ms×n 退避最多重试 5 次；播放中断会先用备用流或重新解析地址从未播完的位置续播；彻底无法播放时自动下一首，连续失败 10 次才停止。⑥ 换源提速：首选音质只请求一次（无版权时其余音质并发降级）；3 组 B 站查询并发搜索；候选最多 3 路并发解析并用明文 pagelist 快路径替代 wbi/view；已解析候选与音频流短时缓存复用；启动时预热 wbi mixinKey 与设备指纹。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -119,6 +121,38 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                // MARK: YouTube Music 账号
+                Section("YouTube Music 账号（YouTube 音源）") {
+                    if app.youtube.isLoggedIn {
+                        Button {
+                            showYouTubeLogin = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "play.rectangle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.red)
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("已登录 YouTube Music").foregroundStyle(.primary)
+                                    Text("已保存 \(app.youtube.savedCookieCount) 个 Cookie 字段")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }
+                    } else {
+                        Button {
+                            showYouTubeLogin = true
+                        } label: {
+                            Label("登录 YouTube Music（网页 / 粘贴 Cookie）", systemImage: "play.rectangle")
+                        }
+                    }
+                    Text("游客可搜索并尝试播放公开内容；若播放时提示「需要登录 / 人机验证」，请登录 YouTube 账号（导入包含 SAPISID / __Secure-3PSID 的 Cookie）。InnerTube 请求会自动携带 Cookie、SAPISIDHASH 授权头与 visitorData，并依次尝试 iOS / Android VR / Web Remix 等多客户端获取音频流（优先 m4a/AAC）。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 // MARK: 音质
                 Section("播放音质") {
                     Picker("音质", selection: Binding(
@@ -169,7 +203,9 @@ struct SettingsView: View {
 
                 // MARK: 关于
                 Section("关于") {
-                    Text("音理 iOS · 0.3.3").foregroundStyle(.secondary)
+                    Text("音理 iOS · 0.3.4").foregroundStyle(.secondary)
+                    Text("手势：播放页下滑收起、封面双击播放/暂停；迷你播放栏左右滑切歌、上滑展开；弹窗/登录页左边缘右滑关闭；播放队列等面板支持下滑关闭。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Text("已移除：USB 独占 / DLNA、悬浮窗歌词 / 状态栏歌词 / CarPlay、卡拉 OK 人声分离。")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("一起听对接 NeriPlayer-LTW 官方协议，可与安卓端、桌面端互通。")
@@ -182,6 +218,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showBiliLogin) {
                 BiliLoginView().environmentObject(app)
+            }
+            .sheet(isPresented: $showYouTubeLogin) {
+                YouTubeLoginView().environmentObject(app)
             }
         }
     }

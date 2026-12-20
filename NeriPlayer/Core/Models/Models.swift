@@ -1,9 +1,8 @@
 import Foundation
 
 // MARK: - Track
-/// Mirrors the server's sanitizeTrack() output. The five required fields
-/// (stableKey, channelId, audioId, name, artist) must all be non-empty or the
-/// server rejects the room. channelId "local" is forbidden by the server.
+/// 对齐原版 NeriPlayer 的 `ListenTogetherTrack`（modules/model/.../track/ListenTogetherTrack.kt）。
+/// 必填字段：stableKey / channelId / audioId / name / artist。
 struct Track: Codable, Equatable, Identifiable, Hashable {
     var stableKey: String
     var channelId: String
@@ -21,14 +20,40 @@ struct Track: Codable, Equatable, Identifiable, Hashable {
 
     var id: String { stableKey }
 
-    /// Build a netease track from a song id. stableKey format matches NeriPlayer's
-    /// convention closely enough for server matching within our own clients.
+    var durationSeconds: Double {
+        Double(durationMs ?? 0) / 1000.0
+    }
+
+    /// 对齐原版 `listenTogetherTrackKey()`：
+    /// - bilibili: `bilibili:{bvid}:{cid}`
+    /// - youtubeMusic: `youtubeMusic:{id}:{playlistContextId}`
+    /// - 其他: `{channelId}:{audioId}`
+    static func makeStableKey(channelId: String, audioId: String,
+                              subAudioId: String? = nil,
+                              playlistContextId: String? = nil) -> String {
+        switch channelId {
+        case "bilibili":
+            return [channelId, audioId, subAudioId]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: ":")
+        case "youtubeMusic":
+            return [channelId, audioId, playlistContextId]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: ":")
+        default:
+            return "\(channelId):\(audioId)"
+        }
+    }
+
+    /// 网易云曲目
     static func netease(id: String, name: String, artist: String, album: String? = nil,
                         durationMs: Int? = nil, coverUrl: String? = nil,
                         streamUrl: String? = nil) -> Track {
         var t = Track(
-            stableKey: "netease:\(id)",
-            channelId: "netease",
+            stableKey: makeStableKey(channelId: SourceRegistry.neteaseId, audioId: id),
+            channelId: SourceRegistry.neteaseId,
             audioId: id,
             name: name,
             artist: artist
@@ -41,12 +66,12 @@ struct Track: Codable, Equatable, Identifiable, Hashable {
         return t
     }
 
-    /// Build a Bilibili track. cid 在播放时才从 pagelist 解析，先留空。
+    /// Bilibili 曲目：audioId = bvid，subAudioId = cid（解析播放地址时补全并重算 stableKey）。
     static func bilibili(bvid: String, cid: String? = nil, name: String, artist: String,
                          coverUrl: String? = nil, durationMs: Int? = nil) -> Track {
         var t = Track(
-            stableKey: "bilibili:\(bvid)",
-            channelId: "bilibili",
+            stableKey: makeStableKey(channelId: SourceRegistry.bilibiliId, audioId: bvid, subAudioId: cid),
+            channelId: SourceRegistry.bilibiliId,
             audioId: bvid,
             subAudioId: cid,
             name: name,
@@ -56,20 +81,42 @@ struct Track: Codable, Equatable, Identifiable, Hashable {
         t.durationMs = durationMs
         return t
     }
-
-    var durationSeconds: Double {
-        Double(durationMs ?? 0) / 1000.0
-    }
 }
 
 // MARK: - Playback state
 struct PlaybackState: Codable, Equatable {
-    var state: String = "paused"     // "playing" | "paused"
-    var basePositionMs: Int = 0
+    var state: String = "paused"
+    var basePositionMs: Int64 = 0
     var baseTimestampMs: Int64 = 0
     var playbackRate: Double = 1
-    var repeatMode: Int = 0          // 0 off, 1 single, 2 loop
-    var shuffleEnabled: Bool = false
+    var repeatMode: Int? = nil
+    var shuffleEnabled: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case state, basePositionMs, baseTimestampMs, playbackRate, repeatMode, shuffleEnabled
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = (try? c.decode(String.self, forKey: .state)) ?? "paused"
+        basePositionMs = (try? c.decode(Int64.self, forKey: .basePositionMs)) ?? 0
+        baseTimestampMs = (try? c.decode(Int64.self, forKey: .baseTimestampMs)) ?? 0
+        playbackRate = (try? c.decode(Double.self, forKey: .playbackRate)) ?? 1
+        repeatMode = try? c.decodeIfPresent(Int.self, forKey: .repeatMode)
+        shuffleEnabled = try? c.decodeIfPresent(Bool.self, forKey: .shuffleEnabled)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(state, forKey: .state)
+        try c.encode(basePositionMs, forKey: .basePositionMs)
+        try c.encode(baseTimestampMs, forKey: .baseTimestampMs)
+        try c.encode(playbackRate, forKey: .playbackRate)
+        try c.encodeIfPresent(repeatMode, forKey: .repeatMode)
+        try c.encodeIfPresent(shuffleEnabled, forKey: .shuffleEnabled)
+    }
 }
 
 // MARK: - Room settings
@@ -90,20 +137,24 @@ struct Member: Codable, Equatable, Identifiable {
     var id: String { userUuid }
 }
 
-// MARK: - Room state snapshot
-/// Top-level room snapshot returned inside `state` field of welcome / room_state_updated.
+// MARK: - Room state
+/// 对齐原版 `ListenTogetherRoomState`（schemaVersion 2）。
 struct RoomState: Codable, Equatable {
     var roomId: String?
     var version: Int?
     var schemaVersion: Int?
     var controllerUserUuid: String?
+    var controllerUserId: String?
+    var controllerHeartbeatAt: Int64?
     var settings: RoomSettings?
     var members: [Member]?
     var queue: [Track]?
     var currentIndex: Int?
     var track: Track?
     var playback: PlaybackState?
+    var controllerOfflineSince: Int64?
     var roomStatus: String?
+    var closedReason: String?
     var updatedAt: Int64?
 
     var currentTrack: Track? {
@@ -113,47 +164,39 @@ struct RoomState: Codable, Equatable {
         }
         return nil
     }
-}
 
-// MARK: - Initial snapshot (create room payload)
-/// The server's sanitizeInitialSnapshot expects these fields.
-struct InitialSnapshot: Codable {
-    var track: Track
-    var queue: [Track]
-    var currentIndex: Int
-    var isPlaying: Bool
-    var positionMs: Int
-    var repeatMode: Int
-    var shuffleEnabled: Bool
-    var settings: RoomSettings
-    var shuffleRestoreQueue: [Track]? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case track, queue, currentIndex, isPlaying, positionMs
-        case repeatMode, shuffleEnabled, settings, shuffleRestoreQueue
+    /// 根据播放状态与服务器时间（毫秒）计算当前应处的位置。
+    func estimatedPositionMs(serverNowMs: Int64) -> Int64 {
+        guard let p = playback else { return 0 }
+        if p.state == "playing" {
+            let elapsed = max(0, serverNowMs - p.baseTimestampMs)
+            let scaled = Int64(Double(elapsed) * (p.playbackRate > 0 ? p.playbackRate : 1))
+            return max(0, p.basePositionMs + scaled)
+        }
+        return max(0, p.basePositionMs)
     }
 }
 
-// MARK: - HTTP responses
-struct CreateRoomResponse: Codable {
-    var ok: Bool
-    var error: String?
-    var roomId: String?
-    var userUuid: String?
-    var nickname: String?
-    var role: String?
-    var memberSecret: String?
-    var joinSecret: String?
-    var token: String?
-    var state: RoomState?
-    var wsUrl: String?
+// MARK: - Initial snapshot (POST /api/rooms)
+struct InitialSnapshot: Codable {
+    var queue: [Track]
+    var currentIndex: Int
+    var track: Track?
+    var settings: RoomSettings
+    var isPlaying: Bool
+    var positionMs: Int64
+    var repeatMode: Int
+    var shuffleEnabled: Bool
+    var shuffleRestoreQueue: [Track]?
 }
 
-struct JoinRoomResponse: Codable {
+// MARK: - HTTP responses
+struct RoomResponse: Codable {
     var ok: Bool
-    var error: String?
     var roomId: String?
     var userUuid: String?
+    var userId: String?
+    var nickname: String?
     var role: String?
     var memberSecret: String?
     var joinSecret: String?
@@ -161,10 +204,19 @@ struct JoinRoomResponse: Codable {
     var token: String?
     var state: RoomState?
     var wsUrl: String?
+    var error: String?
+}
+
+struct StateResponse: Codable {
+    var ok: Bool
+    var state: RoomState?
+    var expectedPositionMs: Int64?
+    var serverNowMs: Int64?
+    var autoPauseOnJoin: Bool?
+    var error: String?
 }
 
 // MARK: - Source registry
-/// 对齐 NeriPlayer 原项目：网易云为在线主音源，本地音乐走「音乐库」导入。
 enum SourceRegistry {
     static let neteaseId = "netease"
     static let bilibiliId = "bilibili"

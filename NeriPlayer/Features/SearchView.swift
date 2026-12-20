@@ -11,6 +11,7 @@ struct SearchView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var selectedPlaylist: Playlist?
     @State private var isSearching = false
+    @State private var showBiliLogin = false
 
     private var isBili: Bool { source == SourceRegistry.bilibiliId }
 
@@ -39,6 +40,8 @@ struct SearchView: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal)
                     .padding(.top, 8)
+                } else {
+                    biliAccountBar
                 }
 
                 List {
@@ -74,6 +77,36 @@ struct SearchView: View {
             .sheet(item: $selectedPlaylist) { pl in
                 PlaylistDetailView(playlist: pl).environmentObject(app)
             }
+        }
+    }
+
+    private var biliAccountBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: app.bilibili.auth.isLoggedIn ? "checkmark.circle.fill" : "person.crop.circle")
+                .font(.caption)
+                .foregroundStyle(app.bilibili.auth.isLoggedIn ? Color.green : Color.secondary)
+            if app.bilibili.auth.isLoggedIn {
+                Text("已登录 B站：\(app.bilibili.auth.uname ?? "B站账号")")
+                    .font(.caption)
+                    .lineLimit(1)
+            } else {
+                Text("未登录 B站（登录后音质更好、解析更稳）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button(app.bilibili.auth.isLoggedIn ? "切换账号" : "登录 B站") {
+                showBiliLogin = true
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal)
+        .padding(.top, 8)
+        .sheet(isPresented: $showBiliLogin) {
+            BiliLoginView().environmentObject(app)
         }
     }
 

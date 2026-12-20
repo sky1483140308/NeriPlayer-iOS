@@ -7,34 +7,46 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            DiscoverView()
-                .tabItem { Label("发现", systemImage: "compass.circle") }
-                .tag(0)
-            SearchView()
-                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
-                .tag(1)
-            LibraryView()
-                .tabItem { Label("音乐库", systemImage: "music.note.list") }
-                .tag(2)
-            RoomView()
-                .tabItem { Label("一起听", systemImage: "waveform.and.person.filled") }
-                .tag(3)
-            SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape") }
-                .tag(4)
+            MiniPlayerHost(onExpand: { showPlayer = true }) {
+                DiscoverView()
+            }
+            .tabItem { Label("发现", systemImage: "compass.circle") }
+            .tag(0)
+
+            MiniPlayerHost(onExpand: { showPlayer = true }) {
+                SearchView()
+            }
+            .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+            .tag(1)
+
+            MiniPlayerHost(onExpand: { showPlayer = true }) {
+                LibraryView()
+            }
+            .tabItem { Label("音乐库", systemImage: "music.note.list") }
+            .tag(2)
+
+            MiniPlayerHost(onExpand: { showPlayer = true }) {
+                RoomView()
+            }
+            .tabItem { Label("一起听", systemImage: "person.2.fill") }
+            .tag(3)
+
+            MiniPlayerHost(onExpand: { showPlayer = true }) {
+                SettingsView()
+            }
+            .tabItem { Label("设置", systemImage: "gearshape") }
+            .tag(4)
         }
-        .safeAreaInset(edge: .bottom) {
-            MiniPlayer(onExpand: { showPlayer = true })
-                .padding(.horizontal, 8)
-                .padding(.bottom, 4)
-        }
-        .sheet(isPresented: $showPlayer) {
+        .fullScreenCover(isPresented: $showPlayer) {
             PlayerView().environmentObject(app)
         }
         .task {
             // 启动时校验已保存的 cookie 是否仍然有效，避免"假登录"状态。
             if app.netease.isLoggedIn {
                 await app.netease.verifyLogin()
+            }
+            if app.bilibili.auth.isLoggedIn {
+                await app.bilibili.auth.refreshProfile()
             }
         }
         .overlay(alignment: .top) {

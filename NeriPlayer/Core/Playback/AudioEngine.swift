@@ -21,6 +21,7 @@ final class AudioEngine: ObservableObject {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
+    private var endObserver: NSObjectProtocol?
     private var cancellables = Set<AnyCancellable>()
     private var eqNode: AVAudioUnitEQ?
 
@@ -80,27 +81,44 @@ final class AudioEngine: ObservableObject {
     }
 
     // MARK: - Playback control
-    func play(track: Track, url: String) {
+    /// 加载一首歌；autoplay 为 false 时只准备不自动播放（用于一起听按远端状态对齐）。
+    func play(track: Track, url: String, autoplay: Bool = true) {
         guard let playerItemURL = URL(string: url) else { return }
+        cleanupPlayerObservers()
         let item = AVPlayerItem(url: playerItemURL)
         let player = AVPlayer(playerItem: item)
         player.volume = volume
+        player.automaticallyWaitsToMinimizeStalling = true
 
-        // NOTE: AVPlayer outputs directly; routing it through AVAudioUnitEQ
-        // requires an AVAudioEngine + AVAudioPlayerNode with manual decoding,
-        // which is a larger change. EQ band values are persisted and applied to
-        // eqNode so a future switch to engine-based playback picks them up.
-        // This keeps the current build stable and battery-friendly.
         self.player = player
         self.currentTrack = track
         self.duration = track.durationSeconds
+        self.currentTime = 0
 
-        installObservers(on: player)
-        player.play()
-        isPlaying = true
+        installObservers(on: player, item: item)
+        if autoplay {
+            player.play()
+            isPlaying = true
+        } else {
+            player.pause()
+            isPlaying = false
+        }
     }
 
-    private func installObservers(on player: AVPlayer) {
+    private func cleanupPlayerObservers() {
+        if let timeObserver, let old = player {
+            old.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        statusObserver?.invalidate()
+        statusObserver = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = nil
+    }
+
+    private func installObservers(on player: AVPlayer, item: AVPlayerItem) {
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 4),
             queue: .main
@@ -109,19 +127,19 @@ final class AudioEngine: ObservableObject {
             Task { @MainActor in self.currentTime = time.seconds }
         }
 
-        statusObserver = player.observe(\.currentItem?.status, options: [.new]) { [weak self] p, _ in
-            guard let self, let item = p.currentItem else { return }
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             if item.status == .readyToPlay {
                 Task { @MainActor in
+                    guard let self else { return }
                     let d = item.duration.seconds
                     if d.isFinite && d > 0 { self.duration = d }
                 }
             }
         }
 
-        NotificationCenter.default.addObserver(
+        endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
-            object: player.currentItem,
+            object: item,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
@@ -143,20 +161,23 @@ final class AudioEngine: ObservableObject {
     }
 
     func play() {
-        player?.play()
+        guard let player else { return }
+        player.play()
         isPlaying = true
     }
 
     func pause() {
-        player?.pause()
+        guard let player else { return }
+        player.pause()
         isPlaying = false
     }
 
     func seek(to seconds: Double) {
         guard let player else { return }
-        let time = CMTime(value: Int64(max(0, seconds) * 1000), timescale: 1000)
+        let clamped = max(0, seconds)
+        let time = CMTime(value: Int64(clamped * 1000), timescale: 1000)
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
-        currentTime = seconds
+        currentTime = clamped
     }
 
     func setVolume(_ value: Float) {

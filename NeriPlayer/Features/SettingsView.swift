@@ -6,6 +6,7 @@ struct SettingsView: View {
     @State private var nickname = UserDefaults.standard.string(forKey: "ltw_nickname") ?? ""
     @State private var eqEnabled = false
     @State private var showLogin = false
+    @State private var showBiliLogin = false
 
     var body: some View {
         NavigationStack {
@@ -20,7 +21,7 @@ struct SettingsView: View {
                         Text("哔哩哔哩").tag(SourceRegistry.bilibiliId)
                         Text("本地音乐").tag(SourceRegistry.localId)
                     }
-                    Text("对齐音理音理：网易云为在线主音源（登录/发现/歌单/排行榜/逐字歌词）；B站音源在「搜索」页切换到哔哩哔哩，可搜视频并播放音频流（wbi 签名，无需登录）；本地音乐用「音乐库」导入。YouTube Music 暂未接入。")
+                    Text("对齐音理音理：网易云为在线主音源（登录/发现/歌单/排行榜/逐字歌词）；B站音源在「搜索」页切换到哔哩哔哩，可搜视频并播放音频流（wbi 签名，支持扫码/Cookie 登录）；本地音乐用「音乐库」导入。YouTube Music 暂未接入。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -59,6 +60,42 @@ struct SettingsView: View {
                     }
                 }
 
+                // MARK: 哔哩哔哩账号
+                Section("哔哩哔哩账号（B站音源）") {
+                    if app.bilibili.auth.isLoggedIn {
+                        Button {
+                            showBiliLogin = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                AsyncImage(url: URL(string: app.bilibili.auth.faceUrl ?? "")) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Circle().fill(Color.pink.opacity(0.15))
+                                }
+                                .frame(width: 40, height: 40)
+                                .clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(app.bilibili.auth.uname ?? "B站账号")
+                                        .foregroundStyle(.primary)
+                                    if let mid = app.bilibili.auth.mid {
+                                        Text("UID \(mid)").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }
+                    } else {
+                        Button {
+                            showBiliLogin = true
+                        } label: {
+                            Label("登录哔哩哔哩（扫码 / 粘贴 Cookie）", systemImage: "person.crop.circle.badge.plus")
+                        }
+                    }
+                    Text("B站音源未登录也能搜索并播放大部分视频音频；登录后可获得更高音质与更稳定的解析。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 // MARK: 音质
                 Section("播放音质") {
                     Picker("音质", selection: Binding(
@@ -78,9 +115,18 @@ struct SettingsView: View {
                     TextField("昵称（1-24 字，中文/字母/数字）", text: $nickname)
                         .onChange(of: nickname) { v in
                             UserDefaults.standard.set(v, forKey: "ltw_nickname")
+                            try? app.ltw.updateNickname(v)
                         }
-                    Text("昵称和身份在首次创建/加入房间时生效。")
+                    Text("昵称仅支持中文/字母/数字，最多 24 位；建房或入房时生效。留空或无效时会自动回退到上一个有效昵称。")
                         .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Text("一起听服务器").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(app.ltw.serverDisplayName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
 
                 // MARK: 音效
@@ -100,7 +146,7 @@ struct SettingsView: View {
 
                 // MARK: 关于
                 Section("关于") {
-                    Text("音理 iOS · 0.2.0").foregroundStyle(.secondary)
+                    Text("音理 iOS · 0.2.2").foregroundStyle(.secondary)
                     Text("已移除：USB 独占 / DLNA、悬浮窗歌词 / 状态栏歌词 / CarPlay、卡拉 OK 人声分离。")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("一起听对接 NeriPlayer-LTW 官方协议，可与安卓端、桌面端互通。")
@@ -110,6 +156,9 @@ struct SettingsView: View {
             .navigationTitle("设置")
             .sheet(isPresented: $showLogin) {
                 LoginView().environmentObject(app)
+            }
+            .sheet(isPresented: $showBiliLogin) {
+                BiliLoginView().environmentObject(app)
             }
         }
     }

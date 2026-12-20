@@ -17,12 +17,38 @@ enum LTWError: LocalizedError {
         case .invalidInvite(let msg): return msg
         case .invalidNickname: return "昵称需为 1-24 位中文、字母或数字"
         case .httpError(let code, let msg):
-            if let msg, !msg.isEmpty { return "服务器返回 \(code)：\(msg)" }
+            if let msg, !msg.isEmpty { return "\(LTWError.friendly(msg))（HTTP \(code)）" }
             return "服务器返回 HTTP \(code)"
-        case .notOK(let msg): return msg ?? "请求被服务器拒绝"
+        case .notOK(let msg):
+            guard let msg, !msg.isEmpty else { return "请求被服务器拒绝" }
+            return LTWError.friendly(msg)
         case .notConnected: return "房间未连接"
         case .badMessage: return "服务器响应格式错误"
         }
+    }
+
+    /// 把 NeriPlayer-LTW Worker 的英文错误转成可操作的中文提示。
+    static func friendly(_ raw: String) -> String {
+        let s = raw.lowercased()
+        if s.contains("room not initialized") || s.contains("room_not_found") || s.contains("room not found") {
+            return "房间不存在或已关闭，请确认邀请链接是否最新"
+        }
+        if s.contains("join secret") || s.contains("invalid secret") || s.contains("invalid_secret") {
+            return "邀请密钥无效或已过期，请让房主重新复制邀请链接"
+        }
+        if s.contains("room closed") || s.contains("room_closed") {
+            return "房间已关闭"
+        }
+        if s.contains("room full") || s.contains("too many members") {
+            return "房间人数已满"
+        }
+        if s.contains("nickname") {
+            return "昵称不合法：需为 1-24 位中文、字母或数字"
+        }
+        if s.contains("user uuid") || s.contains("useruuid") {
+            return "设备身份标识无效，请重试"
+        }
+        return raw
     }
 }
 

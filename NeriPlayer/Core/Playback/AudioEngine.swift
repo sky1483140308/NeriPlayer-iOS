@@ -97,7 +97,7 @@ final class AudioEngine: ObservableObject {
         }
         cleanupPlayerObservers()
         reportedFailure = false
-        let item = AVPlayerItem(url: playerItemURL)
+        let item = Self.makePlayerItem(url: playerItemURL)
         let player = AVPlayer(playerItem: item)
         player.volume = volume
         player.automaticallyWaitsToMinimizeStalling = true
@@ -115,6 +115,31 @@ final class AudioEngine: ObservableObject {
             player.pause()
             isPlaying = false
         }
+    }
+
+    /// 构造 AVPlayerItem：
+    /// B 站音频流 CDN（bilivideo.com / bilivideo.cn / mountaintoys.cn / upos-*.akamaized.net）会校验
+    /// `Referer` + 浏览器 `User-Agent`（实测缺任一都返回 403），且 m4s 常返回 `application/octet-stream`、
+    /// 扩展名 .m4s AVFoundation 也不识别。对齐安卓原版 ConditionalHttpDataSourceFactory：
+    /// 注入 Referer / UA / Cookie，并通过 AVURLAsset 选项声明 MP4 MIME 类型。
+    private static func makePlayerItem(url: URL) -> AVPlayerItem {
+        guard PlaybackHTTP.isBilibiliStream(url: url) else {
+            return AVPlayerItem(url: url)
+        }
+        var headers: [String: String] = [
+            "Referer": "https://www.bilibili.com",
+            "User-Agent": PlaybackHTTP.browserUA,
+            "Origin": "https://www.bilibili.com"
+        ]
+        if let cookie = BilibiliAPI.shared.auth.cookieHeader, !cookie.isEmpty,
+           !PlaybackHTTP.isBilibiliAkamaiHost(url.host) {
+            headers["Cookie"] = cookie
+        }
+        let asset = AVURLAsset(url: url, options: [
+            "AVURLAssetHTTPHeaderFieldsKey": headers,
+            "AVURLAssetOutOfBandMIMETypeKey": "video/mp4"
+        ])
+        return AVPlayerItem(asset: asset)
     }
 
     private func cleanupPlayerObservers() {
@@ -222,4 +247,24 @@ final class AudioEngine: ObservableObject {
     }
 
     var positionMs: Int64 { Int64(currentTime * 1000) }
+}
+
+/// 播放流请求头判定（对齐安卓原版 ConditionalHttpDataSourceFactory / BiliStreamUrls）
+enum PlaybackHTTP {
+    static let browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+    private static let biliStreamSuffixes = ["bilivideo.com", "bilivideo.cn", "mountaintoys.cn"]
+
+    static func isBilibiliStream(url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        if biliStreamSuffixes.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return true }
+        if host.hasSuffix("hdslb.com") || host.hasSuffix("bilibili.com") { return true }
+        return isBilibiliAkamaiHost(host)
+    }
+
+    static func isBilibiliAkamaiHost(_ rawHost: String?) -> Bool {
+        guard let host = rawHost?.lowercased() else { return false }
+        return host == "upos-hz-mirrorakam.akamaized.net"
+            || (host.hasPrefix("upos-") && host.hasSuffix("akamaized.net"))
+    }
 }

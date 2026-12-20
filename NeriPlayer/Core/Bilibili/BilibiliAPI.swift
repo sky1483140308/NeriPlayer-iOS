@@ -38,13 +38,16 @@ final class BilibiliAPI: ObservableObject {
     // MARK: - Search
     /// - Parameter duration: B站搜索时长筛选：0 全部、1 <10 分钟、2 10-30 分钟、3 30-60 分钟、4 >60 分钟
     func search(keyword: String, page: Int = 1, pageSize: Int = 20, duration: Int = 0) async throws -> [BiliVideo] {
+        // 对齐原版 BiliClient.searchVideos：search_type / keyword / order / duration / tids / page
         var params: [String: String] = [
             "search_type": "video",
             "keyword": keyword,
+            "order": "totalrank",
+            "tids": "0",
+            "duration": String(max(0, duration)),
             "page": String(page),
             "page_size": String(pageSize)
         ]
-        if duration > 0 { params["duration"] = String(duration) }
         let data = try await wbiGet("/x/web-interface/wbi/search/type", params: params)
         try checkCode(data, fallback: "B站搜索失败")
         guard let d = data["data"] as? [String: Any],
@@ -53,8 +56,10 @@ final class BilibiliAPI: ObservableObject {
     }
 
     // MARK: - Stream resolution
-    /// 解析 B站视频的 cid 与最高音质音频流地址。
-    func resolveStream(bvid: String, cid: String? = nil) async throws -> (cid: String?, url: String?) {
+    /// 解析 B站视频的 cid 与音频流候选 URL（主地址 + 备用地址，按 CDN 优先级排序）。
+    /// 对齐原版 BiliClient.getAllAudioStreams：DASH 音轨（含 dolby / flac 兜底），空音轨重试 3 次，
+    /// 仍为空则退回 html5/mp4 整段流。
+    func resolveStreams(bvid: String, cid: String? = nil) async throws -> (cid: String?, urls: [String]) {
         var realCid = (cid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if realCid.isEmpty {
             let list = try await wbiGet("/x/player/pagelist", params: ["bvid": bvid])
@@ -67,38 +72,114 @@ final class BilibiliAPI: ObservableObject {
             realCid = String(c)
         }
 
-        let params: [String: String] = [
-            "bvid": bvid,
-            "cid": realCid,
-            "qn": "127",
-            "fnval": "16",
-            "fnver": "0",
-            "fourk": "1"
-        ]
-        let data = try await wbiGet("/x/player/wbi/playurl", params: params)
-        try checkCode(data, fallback: "获取 B站播放地址失败")
-        guard let d = data["data"] as? [String: Any],
-              let dash = d["dash"] as? [String: Any],
-              let audios = dash["audio"] as? [[String: Any]],
-              !audios.isEmpty else {
-            throw BiliError.server("该视频没有可用的音频流（可能需要大会员或充电）")
+        let params = Self.dashPlayParams(bvid: bvid, cid: realCid)
+        var lastData: [String: Any]?
+        for attempt in 0..<3 {
+            let data = try await wbiGet("/x/player/wbi/playurl", params: params)
+            try checkCode(data, fallback: "获取 B站播放地址失败")
+            guard let d = data["data"] as? [String: Any] else {
+                throw BiliError.server("B站播放地址响应为空")
+            }
+            lastData = d
+            let urls = Self.extractAudioURLs(d)
+            if !urls.isEmpty { return (realCid, urls) }
+            if attempt < 2 {
+                try? await Task.sleep(nanoseconds: UInt64(250 * (attempt + 1)) * 1_000_000)
+            }
         }
+        // 原版 html5 兜底：DASH 无音轨时按 html5/mp4 取整段流（AVPlayer 可正常出声）
+        if let html5 = try? await wbiGet("/x/player/wbi/playurl", params: [
+            "bvid": bvid, "cid": realCid, "fnval": "0", "fnver": "0", "fourk": "0",
+            "otype": "json", "platform": "html5", "high_quality": "1"
+        ]), let d = html5["data"] as? [String: Any] {
+            let urls = Self.extractDurlURLs(d)
+            if !urls.isEmpty { return (realCid, urls) }
+        }
+        if let data = lastData {
+            let urls = Self.extractDurlURLs(data)
+            if !urls.isEmpty { return (realCid, urls) }
+        }
+        throw BiliError.server("该视频没有可用的音频流（可能需要大会员或充电）")
+    }
 
-        // 选带宽最高的音频轨（无损 / Hi-Res 在登录后会出现）
-        let sorted = audios.sorted { a, b in
+    /// 对齐原版 PlayOptions：DASH + Dolby（fnval = 16 | 256）、otype=json、platform=pc。
+    static func dashPlayParams(bvid: String, cid: String) -> [String: String] {
+        [
+            "bvid": bvid, "cid": cid, "fnval": "272", "fnver": "0", "fourk": "0",
+            "otype": "json", "platform": "pc"
+        ]
+    }
+
+    /// 提取 DASH 音频流（dash.audio → dolby.audio → flac.audio），按带宽从高到低，返回主地址 + 备份地址。
+    static func extractAudioURLs(_ data: [String: Any]) -> [String] {
+        guard let dash = data["dash"] as? [String: Any] else { return [] }
+        var tracks = dash["audio"] as? [[String: Any]] ?? []
+        if tracks.isEmpty, let dolby = dash["dolby"] as? [String: Any],
+           let audios = dolby["audio"] as? [[String: Any]] {
+            tracks = audios
+        }
+        if tracks.isEmpty, let flac = dash["flac"] as? [String: Any],
+           let audio = flac["audio"] as? [String: Any] {
+            tracks = [audio]
+        }
+        let sorted = tracks.sorted { a, b in
             let ba = (a["bandwidth"] as? NSNumber)?.int64Value ?? 0
             let bb = (b["bandwidth"] as? NSNumber)?.int64Value ?? 0
             return ba > bb
         }
-        for audio in sorted {
-            if let base = audio["baseUrl"] as? String, !base.isEmpty {
-                return (realCid, base)
-            }
-            if let backups = audio["backupUrl"] as? [String], let b = backups.first, !b.isEmpty {
-                return (realCid, b)
-            }
+        for track in sorted {
+            let primary = (track["baseUrl"] as? String) ?? (track["base_url"] as? String)
+            let backups = (track["backupUrl"] as? [String]) ?? (track["backup_url"] as? [String]) ?? []
+            let urls = streamURLs(primary: primary, backups: backups)
+            if !urls.isEmpty { return urls }
         }
-        throw BiliError.server("B站音频流地址为空")
+        return []
+    }
+
+    static func extractDurlURLs(_ data: [String: Any]) -> [String] {
+        guard let durl = data["durl"] as? [[String: Any]] else { return [] }
+        for item in durl {
+            let primary = item["url"] as? String
+            let backups = (item["backup_url"] as? [String]) ?? (item["backupUrl"] as? [String]) ?? []
+            let urls = streamURLs(primary: primary, backups: backups)
+            if !urls.isEmpty { return urls }
+        }
+        return []
+    }
+
+    /// 对齐原版 prioritizeBiliStreamUrls：去重并按 CDN 评分排序
+    /// （upos-*.bilivideo.com(3) > 其他 bilivideo(2) > mountaintoys(1)）。
+    static func streamURLs(primary: String?, backups: [String]) -> [String] {
+        var seen = Set<String>()
+        var items: [(url: String, index: Int)] = []
+        for raw in [primary ?? ""] + backups {
+            let u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !u.isEmpty, !seen.contains(u) else { continue }
+            seen.insert(u)
+            items.append((u, items.count))
+        }
+        return items.sorted { a, b in
+            let sa = streamURLScore(a.url)
+            let sb = streamURLScore(b.url)
+            if sa != sb { return sa > sb }
+            return a.index < b.index
+        }.map { $0.url }
+    }
+
+    private static func streamURLScore(_ raw: String) -> Int {
+        guard let host = URL(string: raw)?.host?.lowercased() else { return 0 }
+        let bilivideo = host == "bilivideo.com" || host.hasSuffix(".bilivideo.com")
+            || host == "bilivideo.cn" || host.hasSuffix(".bilivideo.cn")
+        if host.hasPrefix("upos-") && bilivideo { return 3 }
+        if bilivideo { return 2 }
+        if host == "mountaintoys.cn" || host.hasSuffix(".mountaintoys.cn") { return 1 }
+        return 0
+    }
+
+    /// 兼容旧接口：只返回最优 URL。
+    func resolveStream(bvid: String, cid: String? = nil) async throws -> (cid: String?, url: String?) {
+        let resolved = try await resolveStreams(bvid: bvid, cid: cid)
+        return (resolved.cid, resolved.urls.first)
     }
 
     // MARK: - 视频分 P 信息（自动换源选页 / 多 P 视频用）
@@ -110,7 +191,7 @@ final class BilibiliAPI: ObservableObject {
 
     /// 调用 `/x/web-interface/view` 获取视频标题、UP 主与全部分 P（cid / 分 P 标题 / 时长）。
     func videoPages(bvid: String) async throws -> (title: String, ownerName: String, pages: [VideoPageInfo]) {
-        let data = try await wbiGet("/x/web-interface/view", params: ["bvid": bvid])
+        let data = try await wbiGet("/x/web-interface/wbi/view", params: ["bvid": bvid])
         try checkCode(data, fallback: "获取 B站视频信息失败")
         guard let d = data["data"] as? [String: Any] else {
             throw BiliError.server("B站视频信息为空")
@@ -131,7 +212,7 @@ final class BilibiliAPI: ObservableObject {
 
     // MARK: - Video detail（链接解析用）
     func videoDetail(bvid: String) async throws -> BiliVideo? {
-        let data = try await wbiGet("/x/web-interface/view", params: ["bvid": bvid])
+        let data = try await wbiGet("/x/web-interface/wbi/view", params: ["bvid": bvid])
         try checkCode(data, fallback: "获取 B站视频信息失败")
         guard let d = data["data"] as? [String: Any] else { return nil }
         let title = stripHTML(d["title"] as? String ?? "")

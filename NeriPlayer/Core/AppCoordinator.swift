@@ -545,11 +545,15 @@ final class AppCoordinator: ObservableObject {
 
         if track.channelId == SourceRegistry.bilibiliId {
             do {
-                let resolved = try await bilibili.resolveStream(bvid: track.audioId, cid: track.subAudioId)
-                guard let url = resolved.url, !url.isEmpty else {
+                let resolved = try await bilibili.resolveStreams(bvid: track.audioId, cid: track.subAudioId)
+                guard let url = resolved.urls.first, !url.isEmpty else {
                     return .failure(StreamResolveFailure(kind: .unconfirmed, message: "B站未返回可播放的音频流"))
                 }
-                return .success(ResolvedAudio(url: url, biliCid: resolved.cid))
+                var audio = ResolvedAudio(url: url, biliCid: resolved.cid)
+                audio.alternates = resolved.urls.dropFirst().map {
+                    ResolvedAudio(url: $0, biliCid: resolved.cid)
+                }
+                return .success(audio)
             } catch {
                 return .failure(StreamResolveFailure(kind: .transient,
                                                      message: "B站解析失败：\(error.localizedDescription)"))
@@ -778,15 +782,25 @@ final class AppCoordinator: ObservableObject {
                                                           videoTitle: info.title, ownerName: info.ownerName,
                                                           pages: info.pages),
                   match.score >= AutoSourceSwitch.minAcceptScore else { return nil }
-            let resolved = try await bilibili.resolveStream(bvid: bvid, cid: match.page.cid)
-            guard let url = resolved.url, !url.isEmpty else { return nil }
+            let resolved = try await bilibili.resolveStreams(bvid: bvid, cid: match.page.cid)
+            guard let url = resolved.urls.first, !url.isEmpty else { return nil }
             let key = trackKey(track)
             autoBiliCache[key] = (bvid: bvid, cid: match.page.cid, title: info.title)
-            return ResolvedAudio(url: url,
-                                 sourceLabel: "B站音源",
-                                 autoBiliBvid: bvid,
-                                 autoBiliCid: match.page.cid,
-                                 autoBiliTitle: info.title)
+            var audio = ResolvedAudio(url: url,
+                                      sourceLabel: "B站音源",
+                                      autoBiliBvid: bvid,
+                                      autoBiliCid: match.page.cid,
+                                      autoBiliTitle: info.title)
+            // 同一音频流的备用 CDN 地址（原版 candidateUrls / fallbackCandidates）
+            audio.alternates = resolved.urls.dropFirst().map {
+                ResolvedAudio(url: $0,
+                              sourceLabel: "B站音源",
+                              biliCid: resolved.cid,
+                              autoBiliBvid: bvid,
+                              autoBiliCid: match.page.cid,
+                              autoBiliTitle: info.title)
+            }
+            return audio
         } catch {
             return nil
         }

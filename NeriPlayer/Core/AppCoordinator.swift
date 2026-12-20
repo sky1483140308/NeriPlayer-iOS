@@ -20,12 +20,28 @@ final class AppCoordinator: ObservableObject {
     }
     /// 首页「继续播放」：最近播放过的网易云队列（本地持久化，最多 6 条）
     @Published var recentPlays: [RecentPlay] = []
-    /// 网易云音源无法播放时，自动匹配并切换到 B 站音源
-    @Published var autoFallbackSource: Bool = true {
-        didSet { UserDefaults.standard.set(autoFallbackSource, forKey: "auto_fallback_source") }
+    /// 网易云无完整音源时自动切换 B 站音源（对齐原版 neteaseAutoSourceSwitchEnabled）
+    @Published var autoBiliSourceEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(autoBiliSourceEnabled, forKey: "netease_auto_bili_source") }
     }
-    /// 已匹配到的 B 站视频（key = "channelId:audioId"），每次播放时重新解析音频地址
-    private var fallbackChoice: [String: BiliVideo] = [:]
+    /// 网易云无法播放时优先匹配本地曲库（对齐原版 neteaseLocalSourceFallbackEnabled）
+    @Published var autoLocalSourceEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(autoLocalSourceEnabled, forKey: "netease_auto_local_source") }
+    }
+    /// 当前实际播放音频来源标记（自动换源 / 试听片段时非空，用于播放栏徽标与提示）
+    @Published var activeAudioSourceLabel: String?
+    /// 试听片段等提示文案
+    @Published var activeAudioNotice: String?
+    /// 本曲已匹配到的 B 站自动换源候选（key = "channelId:audioId"）
+    private var activeAutoBiliCandidate: [String: (bvid: String, cid: String, title: String)] = [:]
+    /// B 站自动换源候选缓存（key = "channelId:audioId"）
+    private var autoBiliCache: [String: (bvid: String, cid: String, title: String)] = [:]
+    /// 已解析但未使用的备用音频流（原版 PlaybackUrlCandidate：主候选失败时直接尝试）
+    private var backupStreams: [String: [ResolvedAudio]] = [:]
+    /// 连续播放失败计数（原版 consecutivePlayFailures，上限 MAX_CONSECUTIVE_FAILURES = 10）
+    private var consecutivePlayFailures = 0
+    /// 当前曲目已进行过的运行中失败刷新次数（原版 URL 刷新冷却：每首歌只刷新一次后转入失败推进）
+    private var refreshAttempts = 0
 
     let engine = AudioEngine()
     let ltw = LTWClient()
@@ -58,8 +74,14 @@ final class AppCoordinator: ObservableObject {
            let items = try? JSONDecoder().decode([RecentPlay].self, from: data) {
             recentPlays = items
         }
-        if UserDefaults.standard.object(forKey: "auto_fallback_source") != nil {
-            autoFallbackSource = UserDefaults.standard.bool(forKey: "auto_fallback_source")
+        if UserDefaults.standard.object(forKey: "netease_auto_bili_source") != nil {
+            autoBiliSourceEnabled = UserDefaults.standard.bool(forKey: "netease_auto_bili_source")
+        } else if UserDefaults.standard.object(forKey: "auto_fallback_source") != nil {
+            // 兼容 0.3.1 旧开关
+            autoBiliSourceEnabled = UserDefaults.standard.bool(forKey: "auto_fallback_source")
+        }
+        if UserDefaults.standard.object(forKey: "netease_auto_local_source") != nil {
+            autoLocalSourceEnabled = UserDefaults.standard.bool(forKey: "netease_auto_local_source")
         }
         // 把子对象的变更转发给 AppCoordinator，保证观察 app 的视图能随一起听/账号状态刷新
         ltw.objectWillChange.sink { [weak self] _ in
@@ -118,20 +140,75 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// 内部：解析地址并加载播放
+    /// 内部：解析地址并加载播放（多源解析 / 自动换源 / 失败推进均在此闭环）
     @discardableResult
     private func startLocal(track: Track, startAtMs: Int64, shouldPlay: Bool) async -> Bool {
-        var resolved = track
-        guard let url = await resolveStreamURL(for: &resolved), !url.isEmpty else {
-            if statusMessage.isEmpty { statusMessage = "无法获取播放地址（检查登录或网络）" }
+        refreshAttempts = 0
+        let result = await resolveStream(for: track)
+        if Task.isCancelled { return false }
+        switch result {
+        case .success(let audio):
+            consecutivePlayFailures = 0
+            _ = await applyResolution(track: track, audio: audio, startAtMs: startAtMs, shouldPlay: shouldPlay)
+            return true
+        case .failure(let failure):
+            consecutivePlayFailures += 1
+            activeAudioSourceLabel = nil
+            activeAudioNotice = nil
+            if failure.kind != .cancelled { statusMessage = failure.message }
+            await advanceAfterFailure(shouldPlay: shouldPlay)
             return false
         }
-        // 更新队列里的曲目（例如 B站解析出 cid 后 stableKey 变化，或自动换源后替换为 B 站音源）
-        if let idx = queue.firstIndex(where: { $0.channelId == track.channelId && $0.audioId == track.audioId }) {
-            queue[idx] = resolved
-            if idx == currentIndex || currentIndex >= queue.count { currentIndex = idx }
+    }
+
+    /// 把解析出的音频流装载到引擎：队列里的歌曲身份保持不变（网易云歌曲自动换源后仍是网易云身份，
+    /// 歌词 / 封面 / 一起听 stableKey 不受影响，仅实际音频来自 B 站或本地曲库）。
+    @discardableResult
+    private func applyResolution(track: Track, audio: ResolvedAudio, startAtMs: Int64,
+                                 shouldPlay: Bool, preserveBackup: Bool = false) async -> Track {
+        var resolvedTrack = track
+        // B 站曲目解析出 cid 后 stableKey 变化：同步回队列
+        if track.channelId == SourceRegistry.bilibiliId, let cid = audio.biliCid, !cid.isEmpty {
+            resolvedTrack.subAudioId = cid
+            resolvedTrack.stableKey = Track.makeStableKey(channelId: track.channelId,
+                                                          audioId: track.audioId,
+                                                          subAudioId: cid)
+            if let idx = queue.firstIndex(where: { $0.channelId == track.channelId && $0.audioId == track.audioId }) {
+                queue[idx].subAudioId = cid
+                queue[idx].stableKey = resolvedTrack.stableKey
+            }
         }
-        engine.play(track: resolved, url: url, autoplay: false)
+        // 网易云原曲自动换源成功：一起听房主在开启共享音频链接时把实际播放地址随房间状态下发，
+        // 听众端解析失败时可直接复用（原版 decorateListenTogetherStreamUrl / audio link fallback）。
+        let key = trackKey(track)
+        if track.channelId == SourceRegistry.neteaseId, audio.sourceLabel != nil, !audio.url.isEmpty {
+            resolvedTrack.streamUrl = audio.url
+            resolvedTrack.streamUrls = [audio.url]
+            let shareInRoom = ltw.isInRoom && isController && (ltw.roomState?.settings?.shareAudioLinks ?? true)
+            if shareInRoom,
+               let idx = queue.firstIndex(where: { $0.channelId == track.channelId && $0.audioId == track.audioId }) {
+                queue[idx].streamUrl = audio.url
+                queue[idx].streamUrls = [audio.url]
+            }
+        }
+        activeAudioSourceLabel = audio.sourceLabel
+        activeAudioNotice = audio.notice
+        if !preserveBackup { backupStreams[key] = audio.alternates }
+        if let bvid = audio.autoBiliBvid, let cid = audio.autoBiliCid {
+            activeAutoBiliCandidate[key] = (bvid: bvid, cid: cid, title: audio.autoBiliTitle ?? "")
+        } else {
+            activeAutoBiliCandidate[key] = nil
+        }
+        if let label = audio.sourceLabel, !label.isEmpty {
+            if let title = audio.autoBiliTitle, !title.isEmpty {
+                statusMessage = "网易云无完整音源，已自动切换到 B 站音源：\(title)"
+            } else {
+                statusMessage = "网易云无完整音源，已自动切换到\(label)"
+            }
+        } else if let notice = audio.notice {
+            statusMessage = notice
+        }
+        engine.play(track: resolvedTrack, url: audio.url, autoplay: false)
         let start = max(0, startAtMs)
         positionMs = start
         engine.seek(to: Double(start) / 1000.0)
@@ -142,9 +219,9 @@ final class AppCoordinator: ObservableObject {
             engine.pause()
             isPlaying = false
         }
-        await loadLyrics(for: resolved)
+        await loadLyrics(for: resolvedTrack)
         activeLyricIndex = LyricParser.activeIndex(for: positionMs, in: lyrics)
-        return true
+        return resolvedTrack
     }
 
     func togglePlay() {
@@ -439,166 +516,374 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Stream resolution (按音源路由)
-    private func resolveStreamURL(for track: inout Track) async -> String? {
+    // MARK: - Stream resolution (按音源路由 / 多源兜底，对齐原版 NeteasePlaybackUrls)
+    private func trackKey(_ track: Track) -> String {
+        "\(track.channelId):\(track.audioId)"
+    }
+
+    private func sharedStreamURL(for track: Track) -> String? {
+        if let u = track.streamUrl, !u.isEmpty { return u }
+        if let u = track.streamUrls?.first(where: { !$0.isEmpty }) { return u }
+        return nil
+    }
+
+    /// 解析某首歌的可播放地址：
+    /// - 本地 / B 站曲目直接解析各自平台；
+    /// - 网易云走「音质级联 → 本地匹配 → B 站自动换源 → 试听片段兜底 → 失败分类」，
+    ///   瞬时失败按原版退避（250ms × n，最多 5 次；未确认失败 1 次；明确无版权不重试）。
+    private func resolveStream(for track: Track,
+                               allowAlternate: Bool = true,
+                               failedBiliCandidate: String? = nil,
+                               deferAlternates: Bool = false) async -> StreamResolveResult {
         if track.channelId == SourceRegistry.localId {
-            if let uri = track.mediaUri, !uri.isEmpty { return uri }
-            return nil
+            guard let uri = track.mediaUri, !uri.isEmpty else {
+                return .failure(StreamResolveFailure(kind: .definitive,
+                                                     message: "本地文件不可用（请重新从「文件」导入）"))
+            }
+            return .success(ResolvedAudio(url: uri))
         }
+
         if track.channelId == SourceRegistry.bilibiliId {
             do {
                 let resolved = try await bilibili.resolveStream(bvid: track.audioId, cid: track.subAudioId)
-                if let cid = resolved.cid, !cid.isEmpty {
-                    track.subAudioId = cid
-                    track.stableKey = Track.makeStableKey(channelId: track.channelId,
-                                                          audioId: track.audioId,
-                                                          subAudioId: cid)
+                guard let url = resolved.url, !url.isEmpty else {
+                    return .failure(StreamResolveFailure(kind: .unconfirmed, message: "B站未返回可播放的音频流"))
                 }
-                if let url = resolved.url, !url.isEmpty { return url }
-                statusMessage = "B站未返回可播放的音频流"
-                return nil
+                return .success(ResolvedAudio(url: url, biliCid: resolved.cid))
             } catch {
-                statusMessage = "B站解析失败：\(error.localizedDescription)"
-                return nil
+                return .failure(StreamResolveFailure(kind: .transient,
+                                                     message: "B站解析失败：\(error.localizedDescription)"))
             }
         }
-        if let url = track.streamUrl, !url.isEmpty { return url }
+
+        var retryNumber = 0
+        while true {
+            if Task.isCancelled {
+                return .failure(StreamResolveFailure(kind: .cancelled, message: "已取消"))
+            }
+            let result = await resolveNeteaseOnce(for: track,
+                                                  allowAlternate: allowAlternate,
+                                                  failedBiliCandidate: failedBiliCandidate,
+                                                  deferAlternates: deferAlternates)
+            guard case .failure(let failure) = result else { return result }
+            let allowed: Int
+            switch failure.kind {
+            case .transient: allowed = AutoSourceSwitch.transientRetryCount
+            case .unconfirmed: allowed = 1
+            case .definitive, .requiresLogin, .cancelled: allowed = 0
+            }
+            if retryNumber >= allowed { return result }
+            retryNumber += 1
+            try? await Task.sleep(nanoseconds: UInt64(250 * retryNumber) * 1_000_000)
+        }
+    }
+
+    /// 单轮网易云解析：按音质从高到低尝试 → 需要登录 / 仅试听 / 无版权时按原版顺序找替代源。
+    private func resolveNeteaseOnce(for track: Track,
+                                    allowAlternate: Bool,
+                                    failedBiliCandidate: String?,
+                                    deferAlternates: Bool) async -> StreamResolveResult {
+        let candidates = NeteaseAPI.qualityCandidates(preferred: netease.quality.apiLevel)
+        var previewFallback: ResolvedAudio?
+        var requiresLogin = false
+        var lastFailure: NeteasePlaybackFailureReason?
+        var lastRequiresPurchase = false
+
+        qualityLoop: for (index, level) in candidates.enumerated() {
+            let isLast = index == candidates.count - 1
+            do {
+                let attempt = try await netease.fetchPlayback(id: track.audioId, level: level)
+                switch attempt {
+                case .requiresLogin:
+                    requiresLogin = true
+                    if isLast { break qualityLoop }
+                case .success(let stream):
+                    var url = stream.url
+                    if url.hasPrefix("http://") {
+                        url = "https://" + url.dropFirst("http://".count)
+                    }
+                    let audio = ResolvedAudio(url: url,
+                                              notice: stream.isPreview ? "仅可试听片段" : nil,
+                                              isPreview: stream.isPreview)
+                    if !stream.isPreview {
+                        if index > 0 {
+                            statusMessage = "当前音质不可用，已自动降级到 \(stream.level ?? level)"
+                        }
+                        return .success(audio)
+                    }
+                    previewFallback = audio
+                    if isLast { break qualityLoop }
+                case .failure(let reason, let requiresPurchase):
+                    lastFailure = reason
+                    lastRequiresPurchase = requiresPurchase
+                    let retryLower = (reason == .noPermission || reason == .noPlayUrl)
+                    if !(retryLower && !isLast) { break qualityLoop }
+                }
+            } catch {
+                if error is CancellationError {
+                    return .failure(StreamResolveFailure(kind: .cancelled, message: "已取消"))
+                }
+                return .failure(StreamResolveFailure(kind: .transient,
+                                                     message: "网易云解析异常：\(error.localizedDescription)"))
+            }
+        }
+
+        var searchedAutoBili = false
+        if allowAlternate, previewFallback != nil || lastFailure == .noPermission {
+            if let alternate = await resolveAlternateSource(for: track,
+                                                            failedBiliCandidate: failedBiliCandidate,
+                                                            deferAlternates: deferAlternates) {
+                return .success(alternate)
+            }
+            searchedAutoBili = autoBiliSourceEnabled
+        }
+
+        if let preview = previewFallback { return .success(preview) }
+        if requiresLogin {
+            return .failure(StreamResolveFailure(kind: .requiresLogin,
+                                                 message: "网易云该歌曲需要登录（或会员）后播放"))
+        }
+
+        var kind: StreamResolveFailure.Kind
+        if lastFailure == .noPermission {
+            kind = .definitive
+        } else if lastFailure == .noPlayUrl {
+            kind = .unconfirmed
+        } else {
+            kind = .transient
+        }
+        // 原版：服务端明确无版权，但本次尝试过 B 站换源（搜索/网络可能瞬时失败），给一次重试机会
+        if kind == .definitive && searchedAutoBili { kind = .unconfirmed }
+
+        let message: String
+        if lastFailure == .noPermission {
+            message = lastRequiresPurchase
+                ? "网易云需要会员或购买，未找到可替代音源"
+                : "网易云无版权或已下架，未找到可替代音源"
+        } else if lastFailure == .noPlayUrl {
+            message = "网易云未返回播放地址，未找到可替代音源"
+        } else {
+            message = "网易云解析失败（检查登录或网络）"
+        }
+        return .failure(StreamResolveFailure(kind: kind, message: message))
+    }
+
+    /// 原版 resolveNeteaseAlternateSource：先本地曲库匹配，再（听众）复用房间共享音频链接，最后 B 站自动换源。
+    private func resolveAlternateSource(for track: Track,
+                                        failedBiliCandidate: String?,
+                                        deferAlternates: Bool) async -> ResolvedAudio? {
+        if autoLocalSourceEnabled {
+            let candidates = AutoSourceSwitch.selectLocalFallbackCandidates(track: track, localTracks: local.tracks)
+            for candidate in candidates {
+                if let uri = candidate.mediaUri, !uri.isEmpty {
+                    return ResolvedAudio(url: uri, sourceLabel: "本地音源")
+                }
+            }
+        }
+        if ltw.isInRoom && !isController, let shared = sharedStreamURL(for: track) {
+            return ResolvedAudio(url: shared, sourceLabel: "共享音源")
+        }
+        if autoBiliSourceEnabled {
+            return await resolveAutoBiliSource(for: track,
+                                               failedBiliCandidate: failedBiliCandidate,
+                                               deferAlternates: deferAlternates)
+        }
+        return nil
+    }
+
+    /// B 站自动换源（原版 NeteaseFallbackResolver + selectNeteaseBiliSources）：
+    /// 3 组查询（歌名 歌手 / 歌手 歌名 / 歌名，各加「无损」），按候选得分排序取前 6；
+    /// 每个候选先取视频全部分 P，按「候选得分 + 分 P 得分」选最高分分 P，总分需 ≥ 70；
+    /// 主候选成功后继续解析最多 2 个备用候选，加入备用流列表。
+    private func resolveAutoBiliSource(for track: Track,
+                                       failedBiliCandidate: String?,
+                                       deferAlternates: Bool) async -> ResolvedAudio? {
+        let key = trackKey(track)
+        var visited = Set<String>()
+        if let failed = failedBiliCandidate, !failed.isEmpty { visited.insert(failed) }
+
+        var primary: ResolvedAudio?
+        var fallbacks: [ResolvedAudio] = []
+        let fallbackLimit = failedBiliCandidate == nil ? AutoSourceSwitch.fallbackLimit
+                                                       : AutoSourceSwitch.fallbackLimit - 1
+
+        // 先尝试上次命中的候选（除非它正是本次播放失败的那个）
+        if let cached = autoBiliCache[key], !visited.contains(cached.bvid) {
+            visited.insert(cached.bvid)
+            if let resolved = await resolveBiliCandidate(track: track, bvid: cached.bvid) {
+                if deferAlternates { return resolved }
+                primary = resolved
+            }
+        }
+
+        let queries = AutoSourceSwitch.buildQueries(for: track)
+        guard !queries.isEmpty || primary != nil else { return nil }
+        if primary == nil {
+            statusMessage = "网易云无完整音源，正在自动匹配 B 站音源…"
+        }
+        let durationFilter = AutoSourceSwitch.durationFilter(durationMs: track.durationMs)
+        for query in queries {
+            let ranked = await rankedBiliCandidates(query: "\(query) 无损",
+                                                    track: track,
+                                                    durationFilter: durationFilter)
+            for candidate in ranked {
+                let ckey = candidate.bvid
+                if visited.contains(ckey) { continue }
+                visited.insert(ckey)
+                guard let resolved = await resolveBiliCandidate(track: track, bvid: ckey,
+                                                                searchCandidate: candidate) else { continue }
+                if deferAlternates { return resolved }
+                if primary == nil {
+                    primary = resolved
+                } else {
+                    fallbacks.append(resolved)
+                    if fallbacks.count >= fallbackLimit {
+                        primary?.alternates = fallbacks
+                        return primary
+                    }
+                }
+            }
+        }
+        if var p = primary {
+            p.alternates = fallbacks
+            return p
+        }
+        return nil
+    }
+
+    private func rankedBiliCandidates(query: String, track: Track, durationFilter: Int) async -> [BiliVideo] {
+        var items: [BiliVideo] = []
         do {
-            if let url = try await netease.playUrl(id: track.audioId), !url.isEmpty {
-                return url
-            }
-            // 网易云返回空地址（版权 / VIP / 下架）：尝试自动切换到 B 站音源
-            if let fb = await fallbackToBilibili(for: track, reason: "网易云暂无可用地址") {
-                track = fb
-                return fb.streamUrl
-            }
-            if !autoFallbackSource { statusMessage = "网易云暂无可用播放地址" }
-            return nil
+            items = try await bilibili.search(keyword: query, page: 1, pageSize: 20, duration: durationFilter)
         } catch {
-            let msg = error.localizedDescription
-            if let fb = await fallbackToBilibili(for: track, reason: msg) {
-                track = fb
-                return fb.streamUrl
-            }
-            if !autoFallbackSource { statusMessage = "解析失败：\(msg)" }
+            if error is CancellationError { return [] }
+            items = []
+        }
+        if items.isEmpty && durationFilter != 0 {
+            items = (try? await bilibili.search(keyword: query, page: 1, pageSize: 20, duration: 0)) ?? []
+        }
+        return AutoSourceSwitch.rankCandidates(items, for: track)
+    }
+
+    /// 解析单个 B 站候选：取分 P → 评分（≥70）→ 解析音频流 → 写入候选缓存。
+    private func resolveBiliCandidate(track: Track, bvid: String,
+                                      searchCandidate: BiliVideo? = nil) async -> ResolvedAudio? {
+        do {
+            let info = try await bilibili.videoPages(bvid: bvid)
+            let candidate = searchCandidate ?? BiliVideo(bvid: bvid, name: info.title, author: info.ownerName,
+                                                         coverUrl: nil,
+                                                         durationSeconds: info.pages.first?.durationSec)
+            guard !info.pages.isEmpty,
+                  let match = AutoSourceSwitch.selectPage(track: track, candidate: candidate,
+                                                          videoTitle: info.title, ownerName: info.ownerName,
+                                                          pages: info.pages),
+                  match.score >= AutoSourceSwitch.minAcceptScore else { return nil }
+            let resolved = try await bilibili.resolveStream(bvid: bvid, cid: match.page.cid)
+            guard let url = resolved.url, !url.isEmpty else { return nil }
+            let key = trackKey(track)
+            autoBiliCache[key] = (bvid: bvid, cid: match.page.cid, title: info.title)
+            return ResolvedAudio(url: url,
+                                 sourceLabel: "B站音源",
+                                 autoBiliBvid: bvid,
+                                 autoBiliCid: match.page.cid,
+                                 autoBiliTitle: info.title)
+        } catch {
             return nil
         }
     }
 
-    // MARK: - 自动换源（网易云 → B 站音源）
-    /// AVPlayer 加载 / 播放失败时的兜底：网易云音源无法播放则自动匹配 B 站视频音频。
+    // MARK: - 播放失败处理
+    /// AVPlayer 加载 / 播放中断（常见于 URL 过期）：对齐原版 PlaybackUrlRefresher。
+    /// 1. 若有备用候选流，直接尝试下一个备用候选；
+    /// 2. 否则重新解析当前曲目地址（若正在播放 B 站自动换源候选，则排除该候选重新匹配；B 站曲目/本地曲目重新解析自身）；
+    /// 3. 刷新成功从原位置续播；失败则按失败策略自动下一首。
     private func handlePlaybackFailed(_ reason: String) {
         guard let track = currentTrack else { return }
-        guard autoFallbackSource, track.channelId == SourceRegistry.neteaseId else {
-            statusMessage = "播放失败：\(reason)"
-            return
-        }
-        if ltw.isInRoom && !isController {
-            statusMessage = "播放失败：\(reason)"
-            return
-        }
-        let startAt = max(0, positionMs)
+        if Task.isCancelled { return }
+        let position = max(0, positionMs)
+        let key = trackKey(track)
         startTask?.cancel()
         startTask = Task { [weak self] in
             guard let self else { return }
-            guard let fb = await self.fallbackToBilibili(for: track, reason: reason) else { return }
+            // 1. 备用候选流（原版 fallbackCandidates）
+            if var backups = self.backupStreams[key], !backups.isEmpty {
+                let next = backups.removeFirst()
+                self.backupStreams[key] = backups
+                self.consecutivePlayFailures = 0
+                _ = await self.applyResolution(track: track, audio: next, startAtMs: position,
+                                               shouldPlay: true, preserveBackup: true)
+                if self.ltw.isInRoom, self.isController, let cur = self.currentTrack {
+                    self.ltw.sendSetTrack(track: cur, queue: self.queue, currentIndex: self.currentIndex,
+                                          positionMs: self.positionMs, shouldPlay: true,
+                                          repeatMode: self.repeatMode, shuffleEnabled: self.shuffleEnabled)
+                }
+                return
+            }
+            // 2. 刷新：重新解析（每首歌只刷新一次，避免死循环）
+            if self.refreshAttempts < 1 {
+                self.refreshAttempts += 1
+                let failedBili = self.activeAutoBiliCandidate[key]?.bvid
+                let result = await self.resolveStream(for: track, failedBiliCandidate: failedBili)
+                if case .success(let audio) = result, !Task.isCancelled {
+                    self.consecutivePlayFailures = 0
+                    _ = await self.applyResolution(track: track, audio: audio, startAtMs: position,
+                                                   shouldPlay: true)
+                    if self.ltw.isInRoom, self.isController, let cur = self.currentTrack {
+                        self.ltw.sendSetTrack(track: cur, queue: self.queue, currentIndex: self.currentIndex,
+                                              positionMs: self.positionMs, shouldPlay: true,
+                                              repeatMode: self.repeatMode, shuffleEnabled: self.shuffleEnabled)
+                    }
+                    return
+                }
+            }
             guard !Task.isCancelled else { return }
-            let ok = await self.startLocal(track: fb, startAtMs: startAt, shouldPlay: true)
+            // 3. 刷新失败 → 连续失败计数 + 自动下一首 / 停止
+            self.consecutivePlayFailures += 1
+            self.statusMessage = "播放失败：\(reason)"
+            await self.advanceAfterFailure(shouldPlay: true)
+        }
+    }
+
+    /// 原版 resolvePlaybackFailureAdvanceAction + MAX_CONSECUTIVE_FAILURES：
+    /// 无法播放时自动切到下一首（仅在列表循环且位于末尾时回到开头），连续失败达到上限（10 次）则停止。
+    private func advanceAfterFailure(shouldPlay: Bool) async {
+        if ltw.isInRoom && !isController {
+            // 听众端等待房主推进，不自行切歌
+            isPlaying = false
+            return
+        }
+        if consecutivePlayFailures >= AutoSourceSwitch.maxConsecutiveFailures {
+            statusMessage = "连续播放失败次数过多，已停止播放"
+            engine.pause()
+            isPlaying = false
+            return
+        }
+        guard !queue.isEmpty else { return }
+        let canWrap = repeatMode == 2 && queue.count > 1
+        let next: Int?
+        if currentIndex < queue.count - 1 {
+            next = currentIndex + 1
+        } else if canWrap {
+            next = 0
+        } else {
+            next = nil
+        }
+        guard let nextIndex = next, nextIndex != currentIndex, nextIndex < queue.count else {
+            engine.pause()
+            isPlaying = false
+            return
+        }
+        currentIndex = nextIndex
+        guard let nextTrack = currentTrack else { return }
+        startTask?.cancel()
+        startTask = Task { [weak self] in
+            guard let self else { return }
+            let ok = await self.startLocal(track: nextTrack, startAtMs: 0, shouldPlay: shouldPlay)
             guard ok, self.ltw.isInRoom, let cur = self.currentTrack else { return }
             self.ltw.sendSetTrack(track: cur, queue: self.queue, currentIndex: self.currentIndex,
-                                  positionMs: self.positionMs, shouldPlay: true,
+                                  positionMs: 0, shouldPlay: shouldPlay,
                                   repeatMode: self.repeatMode, shuffleEnabled: self.shuffleEnabled)
         }
-    }
-
-    /// 用「歌名 + 歌手」在 B 站搜索并解析音频流，返回替换后的 B 站 Track（保留原网易云展示信息）。
-    private func fallbackToBilibili(for track: Track, reason: String) async -> Track? {
-        guard autoFallbackSource, track.channelId == SourceRegistry.neteaseId else { return nil }
-        if ltw.isInRoom && !isController {
-            statusMessage = "当前歌曲无法播放，等待房主切换"
-            return nil
-        }
-        let key = "\(track.channelId):\(track.audioId)"
-        var choice = fallbackChoice[key]
-        if choice == nil {
-            let keyword = "\(track.name) \(track.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !keyword.isEmpty else {
-                statusMessage = "网易云无法播放，且歌曲信息为空，无法自动换源"
-                return nil
-            }
-            statusMessage = "网易云无法播放（\(reason)），正在自动切换到 B 站音源…"
-            do {
-                let videos = try await bilibili.search(keyword: keyword, page: 1, pageSize: 12)
-                guard let best = Self.bestBilibiliMatch(videos, name: track.name, artist: track.artist,
-                                                        durationSeconds: track.durationMs.map { Double($0) / 1000.0 }) else {
-                    statusMessage = "网易云无法播放，未在 B 站找到匹配的音频视频"
-                    return nil
-                }
-                fallbackChoice[key] = best
-                choice = best
-            } catch {
-                statusMessage = "网易云无法播放，B 站搜索失败：\(error.localizedDescription)"
-                return nil
-            }
-        }
-        guard let video = choice else { return nil }
-        do {
-            let resolved = try await bilibili.resolveStream(bvid: video.bvid, cid: nil)
-            guard let url = resolved.url, !url.isEmpty else {
-                statusMessage = "已匹配 B 站视频《\(video.name)》，但未获取到音频流"
-                return nil
-            }
-            var fb = video.track
-            fb.subAudioId = resolved.cid
-            fb.stableKey = Track.makeStableKey(channelId: fb.channelId, audioId: fb.audioId,
-                                               subAudioId: resolved.cid)
-            fb.streamUrl = url
-            fb.streamUrls = [url]
-            fb.name = track.name
-            fb.artist = track.artist
-            fb.album = track.album
-            fb.coverUrl = track.coverUrl ?? fb.coverUrl
-            fb.durationMs = track.durationMs ?? fb.durationMs
-            statusMessage = "网易云无法播放，已自动切换到 B 站音源：\(video.name)"
-            return fb
-        } catch {
-            statusMessage = "B 站音源解析失败：\(error.localizedDescription)"
-            return nil
-        }
-    }
-
-    private static func normalizedForMatch(_ s: String) -> String {
-        let lowered = s.lowercased()
-        return String(String.UnicodeScalarView(lowered.unicodeScalars.filter {
-            CharacterSet.alphanumerics.contains($0)
-        }))
-    }
-
-    /// 在 B 站搜索结果中挑选最匹配的视频：标题需包含歌名，歌手命中与时长接近者优先。
-    private static func bestBilibiliMatch(_ videos: [BiliVideo], name: String,
-                                          artist: String, durationSeconds: Double?) -> BiliVideo? {
-        let targetName = normalizedForMatch(name)
-        guard !targetName.isEmpty else { return nil }
-        let separators: Set<Character> = ["/", "、", ",", "&", "，"]
-        let artistTokens = artist.split(whereSeparator: { separators.contains($0) })
-            .map { normalizedForMatch(String($0)) }
-            .filter { !$0.isEmpty }
-        var best: (video: BiliVideo, score: Double)?
-        for (idx, v) in videos.enumerated() {
-            let vt = normalizedForMatch(v.name)
-            guard !vt.isEmpty, vt.contains(targetName) else { continue }
-            var score = 60.0
-            let va = normalizedForMatch(v.author)
-            if artistTokens.contains(where: { vt.contains($0) || va.contains($0) }) { score += 20 }
-            if !artistTokens.isEmpty, let first = artistTokens.first, va.contains(first) { score += 10 }
-            if let d = durationSeconds, d > 0, let vd = v.durationSeconds, vd > 0 {
-                let delta = abs(Double(vd) - d)
-                score += max(0, 30 - delta)
-            }
-            score += max(0, 5 - Double(idx) * 0.5)
-            if best == nil || score > best!.score { best = (v, score) }
-        }
-        return best?.video
     }
 
     /// 播放一批网易云歌曲（歌单/排行榜/搜索结果/每日推荐/私人漫游）
@@ -690,3 +975,24 @@ struct RecentPlay: Codable, Identifiable, Equatable {
     let songs: [NeteaseSong]
     let index: Int
 }
+
+// MARK: - 多源解析结果
+private struct ResolvedAudio {
+    var url: String
+    var sourceLabel: String? = nil
+    var notice: String? = nil
+    var isPreview: Bool = false
+    var biliCid: String? = nil
+    var autoBiliBvid: String? = nil
+    var autoBiliCid: String? = nil
+    var autoBiliTitle: String? = nil
+    var alternates: [ResolvedAudio] = []
+}
+
+private struct StreamResolveFailure: Error {
+    enum Kind { case transient, unconfirmed, definitive, requiresLogin, cancelled }
+    let kind: Kind
+    let message: String
+}
+
+private typealias StreamResolveResult = Result<ResolvedAudio, StreamResolveFailure>

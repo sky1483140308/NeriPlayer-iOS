@@ -20,6 +20,27 @@ struct NeteaseSong: Codable, Identifiable, Hashable {
     }
 }
 
+// MARK: - 播放地址解析结果（对齐原版 NeteasePlaybackResponseParser）
+enum NeteasePlaybackFailureReason: Equatable {
+    case noPermission
+    case noPlayUrl
+    case unknown
+}
+
+struct NeteasePlaybackStream {
+    let url: String
+    let level: String?
+    let type: String?
+    let bitrateKbps: Int?
+    let isPreview: Bool
+}
+
+enum NeteasePlaybackAttempt {
+    case success(NeteasePlaybackStream)
+    case requiresLogin
+    case failure(NeteasePlaybackFailureReason, requiresPurchase: Bool)
+}
+
 // MARK: - weapi crypto (double AES-CBC + RSA)
 /// 仅用于必须走 weapi 的接口（例如验证码登录）；网易云 2026-12 已对验证码登录加风控，
 /// 常规数据接口全部走明文 `/api/*` GET。
@@ -399,23 +420,104 @@ final class NeteaseAPI: ObservableObject {
         }
     }
 
-    // MARK: - Play URL
-    func playUrl(id: String, level: String? = nil) async throws -> String? {
-        let useLevel = level ?? quality.apiLevel
+    // MARK: - Play URL（对齐原版 NeteasePlaybackUrls / NeteasePlaybackResponseParser）
+    /// 原版音质降级顺序：从用户所选音质起逐级向下尝试。
+    static let qualityFallbackOrder: [String] = [
+        "jymaster", "sky", "jyeffect", "hires", "lossless", "exhigh", "higher", "standard"
+    ]
+
+    static func qualityCandidates(preferred: String) -> [String] {
+        let normalized = preferred.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = normalized.isEmpty ? "exhigh" : normalized
+        if let idx = qualityFallbackOrder.firstIndex(of: q) {
+            return Array(qualityFallbackOrder[idx...])
+        }
+        var out: [String] = []
+        for item in [q, "exhigh", "standard"] where !out.contains(item) { out.append(item) }
+        return out
+    }
+
+    /// 单次解析 `/api/song/enhance/player/url/v1`。
+    /// 业务结果（含 301 需要登录、无版权 / 无地址）以 `NeteasePlaybackAttempt` 返回；
+    /// 网络 / 响应异常向上抛出，由调用方按瞬时失败重试。
+    func fetchPlayback(id: String, level: String) async throws -> NeteasePlaybackAttempt {
         let data = try await apiGet("/api/song/enhance/player/url/v1", query: [
             "ids": "[\(id)]",
-            "level": useLevel,
+            "level": level,
             "encodeType": "aac",
             "timestamp": "\(nowMs())"
         ])
-        let code = intValue(data["code"]) ?? 200
-        if code != 200 {
-            throw NeteaseError.apiError(code, message(data))
+        let code = intValue(data["code"]) ?? -1
+        if code == 301 { return .requiresLogin }
+        guard code == 200 else { return .failure(.unknown, requiresPurchase: false) }
+        guard let obj = Self.extractPlaybackData(data) else {
+            return .failure(.noPlayUrl, requiresPurchase: false)
         }
-        guard let arr = data["data"] as? [[String: Any]],
-              let first = arr.first,
-              let url = first["url"] as? String, !url.isEmpty else { return nil }
-        return url
+        if let url = Self.cleanPlaybackString(obj["url"]), !url.isEmpty {
+            let stream = NeteasePlaybackStream(
+                url: url,
+                level: Self.cleanPlaybackString(obj["level"]),
+                type: Self.cleanPlaybackString(obj["type"]),
+                bitrateKbps: Self.playbackBitrateKbps(obj),
+                isPreview: Self.hasPreviewInfo(obj)
+            )
+            return .success(stream)
+        }
+        return Self.classifyPlaybackFailure(obj)
+    }
+
+    static func extractPlaybackData(_ data: [String: Any]) -> [String: Any]? {
+        if let obj = data["data"] as? [String: Any] { return obj }
+        if let arr = data["data"] as? [[String: Any]] { return arr.first }
+        return nil
+    }
+
+    /// 只要接口明确给出 `freeTrialInfo`（非 null）就按试听片段处理。
+    static func hasPreviewInfo(_ obj: [String: Any]) -> Bool {
+        guard let raw = obj["freeTrialInfo"] else { return false }
+        return !(raw is NSNull)
+    }
+
+    static func classifyPlaybackFailure(_ obj: [String: Any]) -> NeteasePlaybackAttempt {
+        let dataCode = intFromAny(obj["code"])
+        let privilege = obj["freeTrialPrivilege"] as? [String: Any]
+        let cannotListen = intFromAny(privilege?["cannotListenReason"])
+        let fee = intFromAny(obj["fee"]) ?? 0
+        if dataCode == 404 { return .failure(.noPermission, requiresPurchase: false) }
+        if cannotListen == 1 || fee > 0 { return .failure(.noPermission, requiresPurchase: true) }
+        return .failure(.noPlayUrl, requiresPurchase: false)
+    }
+
+    private static func intFromAny(_ value: Any?) -> Int? {
+        if let n = value as? NSNumber { return n.intValue }
+        if let s = value as? String { return Int(s) }
+        return nil
+    }
+
+    private static func cleanPlaybackString(_ value: Any?) -> String? {
+        guard let value, !(value is NSNull) else { return nil }
+        let s: String
+        if let str = value as? String { s = str } else { s = String(describing: value) }
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.lowercased() == "null" { return nil }
+        return trimmed
+    }
+
+    private static func playbackBitrateKbps(_ obj: [String: Any]) -> Int? {
+        for key in ["br", "bitrate", "bitrateKbps"] {
+            if let raw = intFromAny(obj[key]), raw > 0 {
+                let kbps = raw >= 10_000 ? raw / 1_000 : raw
+                if kbps > 0 { return kbps }
+            }
+        }
+        return nil
+    }
+
+    /// 兼容旧调用：解析到可用地址返回 URL，否则 nil（业务失败不抛错）。
+    func playUrl(id: String, level: String? = nil) async throws -> String? {
+        let attempt = try await fetchPlayback(id: id, level: level ?? quality.apiLevel)
+        if case .success(let stream) = attempt { return stream.url }
+        return nil
     }
 
     // MARK: - Lyrics

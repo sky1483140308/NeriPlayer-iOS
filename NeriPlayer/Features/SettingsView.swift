@@ -26,14 +26,20 @@ struct SettingsView: View {
                 }
 
                 // MARK: 自动换源
-                Section("音源容错") {
+                Section("多源兜底") {
                     Toggle(isOn: Binding(
-                        get: { app.autoFallbackSource },
-                        set: { app.autoFallbackSource = $0 }
+                        get: { app.autoBiliSourceEnabled },
+                        set: { app.autoBiliSourceEnabled = $0 }
                     )) {
-                        Label("网易云无法播放时自动切换到 B 站音源", systemImage: "arrow.triangle.2.circlepath")
+                        Label("网易云无完整音源时自动切换 B 站音源", systemImage: "arrow.triangle.2.circlepath")
                     }
-                    Text("开启后，遇到网易云版权 / VIP / 下架 / 解析失败 / 播放中断等情况，会用「歌名 + 歌手」在 B 站搜索最匹配的视频并播放其音频流（按标题包含歌名、歌手命中、时长接近综合打分），播放队列中的歌曲会自动替换为 B 站音源，播放栏显示「B站音源」标记。一起听房间里仅房主端会自动换源。")
+                    Toggle(isOn: Binding(
+                        get: { app.autoLocalSourceEnabled },
+                        set: { app.autoLocalSourceEnabled = $0 }
+                    )) {
+                        Label("网易云无法播放时优先匹配本地曲库", systemImage: "internaldrive")
+                    }
+                    Text("对齐安卓原版的多源兜底策略：① 先从所选音质逐级降级（最高 → 标准）尝试，仅试听片段也继续降级找完整版；② 仍无完整音源（无版权 / 会员 / 仅试听）时，先匹配本地曲库（时长相差 ≤ 8 秒且歌名/歌手一致），再自动到 B 站按「歌名 歌手 / 歌手 歌名 / 歌名 + 无损」搜索，按标题命中 55 分、歌手命中 25 分、时长接近 30/22/12 分打分（总分 ≥ 70 才采用），并自动选择最匹配的分 P；主候选外最多再缓存 2 个备用流。③ 队列里的歌曲保持网易云身份不变，歌词/封面/一起听身份不受影响，仅音频来自替代源，播放栏显示「B站音源 / 本地音源」标记。④ 网络等瞬时失败按 250ms×n 退避最多重试 5 次；播放中断会先用备用流或重新解析地址从未播完的位置续播；彻底无法播放时自动下一首，连续失败 10 次才停止。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -163,7 +169,7 @@ struct SettingsView: View {
 
                 // MARK: 关于
                 Section("关于") {
-                    Text("音理 iOS · 0.3.1").foregroundStyle(.secondary)
+                    Text("音理 iOS · 0.3.2").foregroundStyle(.secondary)
                     Text("已移除：USB 独占 / DLNA、悬浮窗歌词 / 状态栏歌词 / CarPlay、卡拉 OK 人声分离。")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("一起听对接 NeriPlayer-LTW 官方协议，可与安卓端、桌面端互通。")

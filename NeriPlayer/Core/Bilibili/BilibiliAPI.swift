@@ -36,13 +36,15 @@ final class BilibiliAPI: ObservableObject {
     }
 
     // MARK: - Search
-    func search(keyword: String, page: Int = 1, pageSize: Int = 20) async throws -> [BiliVideo] {
-        let params: [String: String] = [
+    /// - Parameter duration: B站搜索时长筛选：0 全部、1 <10 分钟、2 10-30 分钟、3 30-60 分钟、4 >60 分钟
+    func search(keyword: String, page: Int = 1, pageSize: Int = 20, duration: Int = 0) async throws -> [BiliVideo] {
+        var params: [String: String] = [
             "search_type": "video",
             "keyword": keyword,
             "page": String(page),
             "page_size": String(pageSize)
         ]
+        if duration > 0 { params["duration"] = String(duration) }
         let data = try await wbiGet("/x/web-interface/wbi/search/type", params: params)
         try checkCode(data, fallback: "B站搜索失败")
         guard let d = data["data"] as? [String: Any],
@@ -97,6 +99,34 @@ final class BilibiliAPI: ObservableObject {
             }
         }
         throw BiliError.server("B站音频流地址为空")
+    }
+
+    // MARK: - 视频分 P 信息（自动换源选页 / 多 P 视频用）
+    struct VideoPageInfo {
+        let cid: String
+        let part: String
+        let durationSec: Int
+    }
+
+    /// 调用 `/x/web-interface/view` 获取视频标题、UP 主与全部分 P（cid / 分 P 标题 / 时长）。
+    func videoPages(bvid: String) async throws -> (title: String, ownerName: String, pages: [VideoPageInfo]) {
+        let data = try await wbiGet("/x/web-interface/view", params: ["bvid": bvid])
+        try checkCode(data, fallback: "获取 B站视频信息失败")
+        guard let d = data["data"] as? [String: Any] else {
+            throw BiliError.server("B站视频信息为空")
+        }
+        let title = stripHTML(d["title"] as? String ?? "")
+        let owner = ((d["owner"] as? [String: Any])?["name"] as? String) ?? ""
+        var pages: [VideoPageInfo] = []
+        if let rawPages = d["pages"] as? [[String: Any]] {
+            for p in rawPages {
+                guard let c = (p["cid"] as? NSNumber)?.int64Value, c > 0 else { continue }
+                let part = stripHTML(p["part"] as? String ?? "")
+                let dur = parseDuration(p["duration"]) ?? 0
+                pages.append(VideoPageInfo(cid: String(c), part: part, durationSec: dur))
+            }
+        }
+        return (title, owner, pages)
     }
 
     // MARK: - Video detail（链接解析用）

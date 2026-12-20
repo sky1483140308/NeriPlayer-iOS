@@ -27,13 +27,22 @@ struct MiniPlayer: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    if app.currentTrack?.channelId == SourceRegistry.bilibiliId {
-                        Text("B站音源")
+                    if let badge = app.activeAudioSourceLabel
+                        ?? (app.currentTrack?.channelId == SourceRegistry.bilibiliId ? "B站音源" : nil) {
+                        Text(badge)
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.pink)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(Color.pink.opacity(0.14), in: Capsule())
+                    }
+                    if let notice = app.activeAudioNotice, !notice.isEmpty {
+                        Text(notice)
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
                     }
                 }
             }

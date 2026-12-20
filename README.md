@@ -2,7 +2,7 @@
 
 一个精简的 iOS 版「音理音理（NeriPlayer）」，核心是 **和安卓/桌面端互通的「一起听」**，并补齐网易云的完整使用体验（对齐原项目 README 的功能设计）。
 
-这是一份**未签名源码工程**，需自行编译、签名、侧载。当前为 0.2.0，GitHub Actions 云端编译已通过。
+这是一份**未签名源码工程**，需自行编译、签名、侧载。当前为 0.2.1，GitHub Actions 云端编译。已生成原生 AppIcon（红橙渐变 + 音符声波）。
 
 ## 功能（对齐原项目平台现状）
 
@@ -15,16 +15,22 @@
 - LRC / YRC 逐字歌词 + 翻译
 - 账号信息（昵称 / UID）
 
+**哔哩哔哩（在线音源）：**
+- 在「搜索」页切换到哔哩哔哩，搜索视频并播放其音频流
+- wbi 签名（对齐安卓原版），DASH 纯音频轨，无需登录
+- 支持多 P 视频（自动取第一个分 P 的 cid）
+
 **其他：**
 - 一起听（对接 NeriPlayer-LTW 官方协议，可与安卓端、桌面端进同一房间）
 - 本地音乐播放（从「文件」App 导入）
 - 10 段均衡器界面
+- 原生 AppIcon + 红色主题色
 
 **砍掉（iOS 上做不了或难度过高，同原项目差异）：**
 - USB 独占输出 / DLNA / UPnP
 - 悬浮窗歌词 / 状态栏歌词 / CarPlay / Shizuku 厂商隐藏 API
 - 卡拉 OK 人声分离
-- Bilibili / YouTube Music 音源（需专用 wbi / player.js 签名模块，暂未接入）
+- YouTube Music 音源（需 player.js 签名模块，暂未接入）
 
 ## 架构
 
@@ -35,6 +41,7 @@ Core/
   ListenTogether/  LTWClient — HTTP 建/入房 + WebSocket 同步 + 控制事件 + 心跳 + 时间校正
   Netease/      明文 /api 接口（实测稳定）+ 搜索/发现/歌单/排行榜/登录/播放地址/歌词/音质
                 （旧 weapi 加密接口已被网易云风控返回空响应，故改用明文接口）
+  Bilibili/     wbi 签名 + 搜索 + pagelist + DASH 纯音频流解析
   Playback/     AVPlayer 播放引擎 + EQ
   Lyrics/       LRC / YRC 歌词解析
   Local/        本地音乐（安全作用域书签）

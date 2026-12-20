@@ -211,7 +211,7 @@ final class NeteaseAPI: ObservableObject {
         let lrc = lrcObj?["lyric"] as? String
         let yrc = yrcObj?["lyric"] as? String
         let translated = tlyricObj?["lyric"] as? String
-        return (lrc, translated, yrc)
+        return (lrc, yrc, translated)
     }
 
     // MARK: weapi request

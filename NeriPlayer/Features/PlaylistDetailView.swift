@@ -38,8 +38,12 @@ struct PlaylistDetailView: View {
             Section {
                 HStack(spacing: 14) {
                     if let cover = d.coverUrl, let url = URL(string: cover) {
-                        AsyncImage(url: url) { $0.resizable().scaledToFill() }
-                            .frame(width: 100, height: 100).cornerRadius(8).clipped()
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            ZStack { Color.gray.opacity(0.2); Image(systemName: "music.note") }
+                        }
+                        .frame(width: 100, height: 100).cornerRadius(8).clipped()
                     } else {
                         ZStack {
                             Color.gray.opacity(0.2)
@@ -127,15 +131,18 @@ struct RankingDetailView: View {
                         Section {
                             ForEach(Array(d.tracks.enumerated()), id: \.element.id) { idx, song in
                                 HStack(spacing: 10) {
-                                    Text("\(idx + 1)").frame(width: 24)
-                                        .foregroundStyle(idx < 3 ? .red : .tertiary).bold(idx < 3)
+                                    Text("\(idx + 1)")
+                                        .frame(width: 24)
+                                        .foregroundStyle(.secondary)
                                     VStack(alignment: .leading) {
                                         Text(song.name).lineLimit(1)
                                         Text(song.artistText).font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
                                 .contentShape(Rectangle())
-                                .onTapGesture { Task { await app.play(songs: d.tracks, startAt: idx) } }
+                                .onTapGesture {
+                                    Task { await app.play(songs: d.tracks, startAt: idx) }
+                                }
                             }
                         }
                     }

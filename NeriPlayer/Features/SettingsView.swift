@@ -60,7 +60,10 @@ struct SettingsView: View {
 
                 // MARK: 音质
                 Section("播放音质") {
-                    Picker("音质", selection: $app.netease.quality) {
+                    Picker("音质", selection: Binding(
+                        get: { app.netease.quality },
+                        set: { app.netease.quality = $0 }
+                    )) {
                         ForEach(StreamQuality.allCases) { q in
                             Text(q.label).tag(q)
                         }

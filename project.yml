@@ -1,0 +1,49 @@
+name: NeriPlayer
+options:
+  bundleIdPrefix: com.neri
+  deploymentTarget:
+    iOS: "16.0"
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: 1
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    ENABLE_PREVIEWS: YES
+  configs:
+    Debug:
+      SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+      ONLY_ACTIVE_ARCH: YES
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
+      ONLY_ACTIVE_ARCH: NO
+
+targets:
+  NeriPlayer:
+    type: application
+    platform: iOS
+    sources:
+      - path: NeriPlayer
+        excludes:
+          - "Resources/Info.plist"
+    settings:
+      base:
+        PRODUCT_NAME: NeriPlayer
+        PRODUCT_BUNDLE_IDENTIFIER: com.neri.player
+        INFOPLIST_FILE: NeriPlayer/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        DISPLAY_NAME: "音理 iOS"
+
+schemes:
+  NeriPlayer:
+    build:
+      targets:
+        NeriPlayer: all
+    archive:
+      archiveAction:
+        configuration: Release

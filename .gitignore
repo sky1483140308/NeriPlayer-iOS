@@ -1,0 +1,14 @@
+# Xcode
+NeriPlayer.xcodeproj/
+build/
+*.xcarchive
+*.ipa
+Payload/
+*.xcuserdatad
+xcuserdata/
+
+# macOS
+.DS_Store
+
+# Swift
+DerivedData/

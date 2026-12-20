@@ -25,6 +25,7 @@ final class AppCoordinator: ObservableObject {
     let engine = AudioEngine()
     let ltw = LTWClient()
     let netease = NeteaseAPI.shared
+    let bilibili = BilibiliAPI.shared
     let local = LocalLibrary()
 
     var currentSourceName: String { SourceRegistry.displayName(activeSource) }
@@ -245,6 +246,9 @@ final class AppCoordinator: ObservableObject {
         }
         if let url = track.streamUrl, !url.isEmpty { return url }
         do {
+            if track.channelId == "bilibili" {
+                return try await bilibili.playUrl(bvid: track.audioId, cid: track.subAudioId)
+            }
             return try await netease.playUrl(id: track.audioId)
         } catch {
             statusMessage = "解析失败：\(error.localizedDescription)"
@@ -256,6 +260,14 @@ final class AppCoordinator: ObservableObject {
     func play(songs: [NeteaseSong], startAt index: Int = 0) async {
         guard !songs.isEmpty else { return }
         queue = songs.map { $0.track }
+        currentIndex = min(max(0, index), queue.count - 1)
+        if let track = currentTrack { await playTrack(track) }
+    }
+
+    /// 播放一批 B站视频（音频流），从指定下标开始
+    func play(bilibili videos: [BiliVideo], startAt index: Int = 0) async {
+        guard !videos.isEmpty else { return }
+        queue = videos.map { $0.track }
         currentIndex = min(max(0, index), queue.count - 1)
         if let track = currentTrack { await playTrack(track) }
     }

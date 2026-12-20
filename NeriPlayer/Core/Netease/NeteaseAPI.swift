@@ -1,6 +1,22 @@
 import Foundation
-import CommonCrypto
-import Security
+
+// MARK: - Song model
+struct NeteaseSong: Codable, Identifiable, Hashable {
+    let id: Int64
+    let name: String
+    let artists: [String]
+    let album: String?
+    let durationMs: Int?
+    var coverUrl: String?
+
+    var idString: String { String(id) }
+    var artistText: String { artists.joined(separator: " / ") }
+
+    var track: Track {
+        Track.netease(id: idString, name: name, artist: artistText, album: album,
+                      durationMs: durationMs, coverUrl: coverUrl)
+    }
+}
 
 // MARK: - API transport
 /// 网易云数据层。

@@ -17,9 +17,10 @@ struct SettingsView: View {
                         set: { app.activeSource = $0 }
                     )) {
                         Text("网易云音乐").tag(SourceRegistry.neteaseId)
+                        Text("哔哩哔哩").tag(SourceRegistry.bilibiliId)
                         Text("本地音乐").tag(SourceRegistry.localId)
                     }
-                    Text("对齐音理音理：网易云为在线主音源（登录/发现/歌单/排行榜/逐字歌词）；本地音乐用「音乐库」导入。Bilibili / YouTube Music 音源需专用签名模块，暂未接入。")
+                    Text("对齐音理音理：网易云为在线主音源（登录/发现/歌单/排行榜/逐字歌词）；B站音源在「搜索」页切换到哔哩哔哩，可搜视频并播放音频流（wbi 签名，无需登录）；本地音乐用「音乐库」导入。YouTube Music 暂未接入。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 

@@ -41,6 +41,22 @@ struct Track: Codable, Equatable, Identifiable, Hashable {
         return t
     }
 
+    /// Build a Bilibili track. cid 在播放时才从 pagelist 解析，先留空。
+    static func bilibili(bvid: String, cid: String? = nil, name: String, artist: String,
+                         coverUrl: String? = nil, durationMs: Int? = nil) -> Track {
+        var t = Track(
+            stableKey: "bilibili:\(bvid)",
+            channelId: "bilibili",
+            audioId: bvid,
+            subAudioId: cid,
+            name: name,
+            artist: artist
+        )
+        t.coverUrl = coverUrl
+        t.durationMs = durationMs
+        return t
+    }
+
     var durationSeconds: Double {
         Double(durationMs ?? 0) / 1000.0
     }
@@ -151,11 +167,13 @@ struct JoinRoomResponse: Codable {
 /// 对齐 NeriPlayer 原项目：网易云为在线主音源，本地音乐走「音乐库」导入。
 enum SourceRegistry {
     static let neteaseId = "netease"
+    static let bilibiliId = "bilibili"
     static let localId = "local"
 
     static func displayName(_ id: String) -> String {
         switch id {
         case neteaseId: return "网易云音乐"
+        case bilibiliId: return "哔哩哔哩"
         case localId:   return "本地音乐"
         default:        return id
         }

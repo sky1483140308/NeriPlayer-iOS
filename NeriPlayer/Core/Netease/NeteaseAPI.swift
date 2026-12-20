@@ -175,7 +175,8 @@ final class NeteaseAPI: ObservableObject {
             "csrf_token": ""
         ]
         let data = try await weapi(path: "/weapi/search/get", params: params)
-        guard let songs = data["result"]?["songs"] as? [[String: Any]] else { return [] }
+        guard let result = data["result"] as? [String: Any],
+              let songs = result["songs"] as? [[String: Any]] else { return [] }
         return songs.compactMap { parseSong($0) }
     }
 
@@ -204,9 +205,12 @@ final class NeteaseAPI: ObservableObject {
             "csrf_token": ""
         ]
         let data = try await weapi(path: "/weapi/song/lyric", params: params)
-        let lrc = data["lrc"]?["lyric"] as? String
-        let yrc = data["yrc"]?["lyric"] as? String
-        let translated = data["tlyric"]?["lyric"] as? String
+        let lrcObj = data["lrc"] as? [String: Any]
+        let yrcObj = data["yrc"] as? [String: Any]
+        let tlyricObj = data["tlyric"] as? [String: Any]
+        let lrc = lrcObj?["lyric"] as? String
+        let yrc = yrcObj?["lyric"] as? String
+        let translated = tlyricObj?["lyric"] as? String
         return (lrc, translated, yrc)
     }
 

@@ -78,8 +78,8 @@ final class AppCoordinator: ObservableObject {
         isPlaying = engine.isPlaying
         if isController && ltw.isConnected { pushPlayState() }
         else if !isController && ltw.isConnected {
-            if isPlaying { ltw.requestPlay(track: currentTrack, positionMs: positionMs) }
-            else { ltw.requestPause(track: currentTrack, positionMs: positionMs) }
+            if isPlaying { ltw.requestPlay(track: currentTrack, positionMs: Int(positionMs)) }
+            else { ltw.requestPause(track: currentTrack, positionMs: Int(positionMs)) }
         }
     }
 

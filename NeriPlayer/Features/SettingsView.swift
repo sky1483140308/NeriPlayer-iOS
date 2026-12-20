@@ -28,7 +28,7 @@ struct SettingsView: View {
 
                 Section("一起听身份") {
                     TextField("昵称（1-24 字，中文/字母/数字）", text: $nickname)
-                        .onChange(of: nickname) { _, v in
+                        .onChange(of: nickname) { v in
                             UserDefaults.standard.set(v, forKey: "ltw_nickname")
                         }
                     Text("昵称和身份在首次创建/加入房间时生效。")
@@ -37,7 +37,7 @@ struct SettingsView: View {
 
                 Section("音效 / 10 段均衡器") {
                     Toggle("启用均衡器", isOn: $eqEnabled)
-                        .onChange(of: eqEnabled) { _, v in app.engine.setEQEnabled(v) }
+                        .onChange(of: eqEnabled) { v in app.engine.setEQEnabled(v) }
                     if eqEnabled {
                         EQView(bands: Binding(
                             get: { app.engine.eqBands },
@@ -73,12 +73,14 @@ struct EQView: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 4) {
-            ForEach(0..<10, id: \.self) { i in
-                VStack {
-                    Slider(value: bandBinding(i), in: -12...12, orientation: .vertical)
-                        .frame(height: 100)
-                    Text(labels[i]).font(.caption2)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .bottom, spacing: 8) {
+                ForEach(0..<10, id: \.self) { i in
+                    VStack {
+                        Text(labels[i]).font(.caption2)
+                        Slider(value: bandBinding(i), in: -12...12)
+                            .frame(width: 90)
+                    }
                 }
             }
         }

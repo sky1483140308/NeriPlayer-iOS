@@ -37,7 +37,7 @@ struct SearchView: View {
             }
             .navigationTitle("搜索")
             .searchable(text: $keyword, prompt: "搜索歌曲、歌手")
-            .onChange(of: keyword) { _, newValue in
+            .onChange(of: keyword) { newValue in
                 searchTask?.cancel()
                 guard !newValue.isEmpty else { results = []; return }
                 searchTask = Task {

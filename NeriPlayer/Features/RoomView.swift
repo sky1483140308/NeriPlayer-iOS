@@ -34,7 +34,7 @@ struct RoomView: View {
                             .textFieldStyle(.roundedBorder)
                             .autocapitalization(.none)
                             .keyboardType(.URL)
-                            .onChange(of: serverURL) { _, v in
+                            .onChange(of: serverURL) { v in
                                 UserDefaults.standard.set(v, forKey: "ltw_server")
                             }
                         Text("需自行部署 NeriPlayer-LTW 到 Cloudflare Workers")

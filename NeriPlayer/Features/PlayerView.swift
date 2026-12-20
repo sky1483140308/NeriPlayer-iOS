@@ -96,7 +96,7 @@ struct PlayerView: View {
                             .padding()
                         }
                         .frame(height: 140)
-                        .onChange(of: app.activeLyricIndex) { _, idx in
+                        .onChange(of: app.activeLyricIndex) { idx in
                             if let idx { withAnimation { proxy.scrollTo(idx, anchor: .center) } }
                         }
                     }

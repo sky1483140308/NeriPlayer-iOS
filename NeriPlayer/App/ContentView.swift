@@ -31,6 +31,12 @@ struct ContentView: View {
         .sheet(isPresented: $showPlayer) {
             PlayerView().environmentObject(app)
         }
+        .task {
+            // 启动时校验已保存的 cookie 是否仍然有效，避免"假登录"状态。
+            if app.netease.isLoggedIn {
+                await app.netease.verifyLogin()
+            }
+        }
         .overlay(alignment: .top) {
             if !app.statusMessage.isEmpty {
                 Text(app.statusMessage)

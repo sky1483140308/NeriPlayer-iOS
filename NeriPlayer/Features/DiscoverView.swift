@@ -8,6 +8,7 @@ struct DiscoverView: View {
     @State private var selectedPlaylist: Playlist?
     @State private var selectedRanking: Ranking?
     @State private var isLoading = true
+    @State private var loadError: String?
 
     var body: some View {
         NavigationStack {
@@ -16,6 +17,16 @@ struct DiscoverView: View {
                     ProgressView("加载中…").padding(.top, 60)
                 } else {
                     VStack(alignment: .leading, spacing: 24) {
+                        if let err = loadError {
+                            VStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle").font(.title2).foregroundStyle(.orange)
+                                Text("部分内容加载失败").font(.subheadline.bold())
+                                Text(err).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                                Button("重试") { Task { await load() } }.buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                        }
                         // 推荐歌单
                         sectionHeader("推荐歌单", icon: "square.grid.2x2")
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -130,14 +141,17 @@ struct DiscoverView: View {
 
     private func load() async {
         isLoading = true
+        loadError = nil
         defer { isLoading = false }
-        do {
-            playlists = try await app.netease.personalizedPlaylists()
-            rankings = try await app.netease.rankings()
-            newSongs = try await app.netease.newSongs()
-        } catch {
-            app.statusMessage = "发现页加载失败：\(error.localizedDescription)"
-        }
+        // 三个请求相互独立：任何一个失败不影响其它两块，且错误直接显示在页面上。
+        var errors: [String] = []
+        do { playlists = try await app.netease.personalizedPlaylists() }
+        catch { errors.append("推荐歌单：\(error.localizedDescription)") }
+        do { rankings = try await app.netease.rankings() }
+        catch { errors.append("排行榜：\(error.localizedDescription)") }
+        do { newSongs = try await app.netease.newSongs() }
+        catch { errors.append("新歌：\(error.localizedDescription)") }
+        if !errors.isEmpty { loadError = errors.joined(separator: "；") }
     }
 
     private func formatCount(_ n: Int) -> String {

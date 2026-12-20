@@ -18,11 +18,16 @@ final class AppCoordinator: ObservableObject {
     @Published var lyrics: [LyricLine] = []
     @Published var activeLyricIndex: Int?
     @Published var statusMessage: String = ""
+    @Published var activeSource: String = SourceRegistry.neteaseId {
+        didSet { UserDefaults.standard.set(activeSource, forKey: "active_source") }
+    }
 
     let engine = AudioEngine()
     let ltw = LTWClient()
     let netease = NeteaseAPI.shared
     let local = LocalLibrary()
+
+    var currentSourceName: String { SourceRegistry.displayName(activeSource) }
 
     /// Whether this device created the room (controller) or joined (listener).
     @Published private(set) var isController = false
@@ -35,6 +40,9 @@ final class AppCoordinator: ObservableObject {
     }
 
     init() {
+        if let saved = UserDefaults.standard.string(forKey: "active_source") {
+            activeSource = saved
+        }
         ltw.onEvent = { [weak self] event in
             Task { @MainActor in self?.handleLTWEvent(event) }
         }
@@ -230,19 +238,26 @@ final class AppCoordinator: ObservableObject {
         skipNext()
     }
 
-    // MARK: - Stream resolution
+    // MARK: - Stream resolution (按音源路由)
     func resolveStreamURL(for track: Track) async -> String? {
         if track.channelId == "local", let uri = track.mediaUri, let url = URL(string: uri) {
             return url.absoluteString
         }
         if let url = track.streamUrl, !url.isEmpty { return url }
-        // Resolve via NetEase API
         do {
             return try await netease.playUrl(id: track.audioId)
         } catch {
             statusMessage = "解析失败：\(error.localizedDescription)"
             return nil
         }
+    }
+
+    /// 播放一批歌曲（歌单/排行榜/搜索结果），从指定下标开始
+    func play(songs: [NeteaseSong], startAt index: Int = 0) async {
+        guard !songs.isEmpty else { return }
+        queue = songs.map { $0.track }
+        currentIndex = min(max(0, index), queue.count - 1)
+        if let track = currentTrack { await playTrack(track) }
     }
 
     func loadLyrics(for track: Track) async {

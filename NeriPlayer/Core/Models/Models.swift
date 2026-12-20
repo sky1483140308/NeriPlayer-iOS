@@ -146,3 +146,18 @@ struct JoinRoomResponse: Codable {
     var state: RoomState?
     var wsUrl: String?
 }
+
+// MARK: - Source registry
+/// 对齐 NeriPlayer 原项目：网易云为在线主音源，本地音乐走「音乐库」导入。
+enum SourceRegistry {
+    static let neteaseId = "netease"
+    static let localId = "local"
+
+    static func displayName(_ id: String) -> String {
+        switch id {
+        case neteaseId: return "网易云音乐"
+        case localId:   return "本地音乐"
+        default:        return id
+        }
+    }
+}

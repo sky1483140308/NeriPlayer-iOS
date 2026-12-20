@@ -7,18 +7,21 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            SearchView()
-                .tabItem { Label("发现", systemImage: "magnifyingglass") }
+            DiscoverView()
+                .tabItem { Label("发现", systemImage: "compass.circle") }
                 .tag(0)
+            SearchView()
+                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+                .tag(1)
             LibraryView()
                 .tabItem { Label("音乐库", systemImage: "music.note.list") }
-                .tag(1)
+                .tag(2)
             RoomView()
                 .tabItem { Label("一起听", systemImage: "waveform.and.person.filled") }
-                .tag(2)
+                .tag(3)
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
-                .tag(3)
+                .tag(4)
         }
         .safeAreaInset(edge: .bottom) {
             MiniPlayer(onExpand: { showPlayer = true })
@@ -26,8 +29,23 @@ struct ContentView: View {
                 .padding(.bottom, 4)
         }
         .sheet(isPresented: $showPlayer) {
-            PlayerView()
-                .environmentObject(app)
+            PlayerView().environmentObject(app)
+        }
+        .overlay(alignment: .top) {
+            if !app.statusMessage.isEmpty {
+                Text(app.statusMessage)
+                    .font(.caption)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onAppear {
+                        Task {
+                            try? await Task.sleep(nanoseconds: 3_000_000_000)
+                            await MainActor.run { app.statusMessage = "" }
+                        }
+                    }
+            }
         }
     }
 }

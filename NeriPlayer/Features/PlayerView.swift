@@ -782,13 +782,13 @@ private struct LyricsScrollView: View {
             for word in line.words {
                 let reached = positionMs >= line.timeMs + word.offsetMs
                 composed = composed + Text(word.text)
-                    .foregroundStyle(reached ? Color.primary : Color.secondary.opacity(0.45))
+                    .foregroundColor(reached ? Color.primary : Color.secondary.opacity(0.45))
             }
             return composed.font(.system(size: 19, weight: .bold))
         }
         return Text(line.text)
             .font(.system(size: 19, weight: active ? .bold : .regular))
-            .foregroundStyle(active ? Color.primary : Color.secondary.opacity(0.72))
+            .foregroundColor(active ? Color.primary : Color.secondary.opacity(0.72))
     }
 
     private func lyricRow(idx: Int, line: LyricLine) -> some View {

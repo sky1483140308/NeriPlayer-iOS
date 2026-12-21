@@ -5,7 +5,8 @@ import AuthenticationServices
 /// 完整歌曲由 Spotify App 播放（需 Premium）；换源播放由 AppCoordinator 的 B 站兜底完成。
 struct SpotifyView: View {
     @EnvironmentObject var app: AppCoordinator
-    private let api = SpotifyAPI.shared
+    @ObservedObject private var api = SpotifyAPI.shared
+    @State private var clientIDInput = SpotifyAPI.shared.clientID
     @State private var keyword = ""
     @State private var tracks: [SpotifyTrack] = []
     @State private var playlists: [SpotifyPlaylist] = []
@@ -19,17 +20,18 @@ struct SpotifyView: View {
         List {
             if !api.isLinked {
                 Section {
-                    TextField("Spotify Client ID", text: $api.clientID)
+                    TextField("Spotify Client ID", text: $clientIDInput)
                         .autocapitalization(.none).disableAutocorrection(true)
                     Text("到 developer.spotify.com/dashboard 建立 App，Redirect URI 填 \(api.redirectURI)，再把 Client ID 贴到上方。")
                         .font(.caption2).foregroundStyle(.secondary)
                     Button {
+                        api.clientID = clientIDInput
                         authPresenter = SpotifyAuthPresenter()
                         authPresenter?.start()
                     } label: {
                         Label("连结 Spotify", systemImage: "link")
                     }
-                    .disabled(api.clientID.isEmpty)
+                    .disabled(clientIDInput.isEmpty || api.isLinked)
                 }
             } else {
                 Section("账号") {
@@ -206,20 +208,20 @@ final class SpotifyAuthPresenter: NSObject, ASWebAuthenticationPresentationConte
             callbackURLScheme: SpotifyAPI.shared.callbackURLScheme
         ) { url, error in
             guard let url, error == nil else {
-                Task { @MainActor in AppCoordinator.shared.statusMessage = "已取消 Spotify 登入" }
+                Task { @MainActor in AppCoordinator.shared?.statusMessage = "已取消 Spotify 登入" }
                 return
             }
             guard let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?.first(where: { $0.name == "code" })?.value else {
-                Task { @MainActor in AppCoordinator.shared.statusMessage = "授权回呼没有 code" }
+                Task { @MainActor in AppCoordinator.shared?.statusMessage = "授权回呼没有 code" }
                 return
             }
             Task { @MainActor in
                 do {
                     try await SpotifyAPI.shared.exchange(code: code)
-                    AppCoordinator.shared.statusMessage = "已连结 Spotify"
+                    AppCoordinator.shared?.statusMessage = "已连结 Spotify"
                 } catch {
-                    AppCoordinator.shared.statusMessage = "Spotify 登入失败：\(error.localizedDescription)"
+                    AppCoordinator.shared?.statusMessage = "Spotify 登入失败：\(error.localizedDescription)"
                 }
             }
         }

@@ -134,14 +134,14 @@ final class AudioEngine: ObservableObject {
             MPMediaItemPropertyArtist: track.artist,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyMediaType: MPMediaType.audio.rawValue
+            MPNowPlayingInfoPropertyMediaType: MPMediaType.anyAudio.rawValue
         ]
         if let album = track.album, !album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = album }
         let dur = duration > 0 ? duration : track.durationSeconds
         if dur > 0 { info[MPMediaItemPropertyPlaybackDuration] = dur }
         if let queueCount = onNowPlayingQueueInfo?(), queueCount.total > 0 {
-            info[MPMediaItemPropertyTrackNumber] = queueCount.index + 1
-            info[MPMediaItemPropertyNumberOfTracks] = queueCount.total
+            info["trackNumber"] = queueCount.index + 1
+            info["numberOfTracks"] = queueCount.total
         }
         if let art = nowPlayingArtwork { info[MPMediaItemPropertyArtwork] = art }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

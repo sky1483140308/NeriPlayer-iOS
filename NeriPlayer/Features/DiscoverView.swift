@@ -67,6 +67,7 @@ struct DiscoverView: View {
                         playlistSection
                         rankingSection
                         newSongSection
+                        biliMusicSection
                     }
                 }
                 .padding(.top, 6)
@@ -167,16 +168,63 @@ struct DiscoverView: View {
         .padding(.horizontal, 16)
     }
 
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.title3.weight(.bold))
+    /// 安卓版 SectionHeader：图标 + 标题 + 右侧箭头
+    private func sectionHeader(_ title: String, icon: String = "music.note") -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24, height: 24)
+                .background(Color.accentColor.opacity(0.12), in: Circle())
+            Text(title)
+                .font(.title3.weight(.bold))
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    /// B站音乐入口：跳到探索页并预选 B 站音源（对齐安卓首页 BILIBILI 分区）
+    private var biliMusicSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("B站音乐", icon: "play.rectangle.fill")
+            Button {
+                UserDefaults.standard.set(SourceRegistry.bilibiliId, forKey: "explore_requested_source")
+                onSearch()
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        LinearGradient(colors: [.pink.opacity(0.75), .purple.opacity(0.65)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.system(size: 26))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("B站音乐榜 · 热门音频").font(.subheadline.weight(.semibold))
+                        Text("搜索视频、BV 号或粘贴链接，直接播放音频流")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                }
+                .padding(10)
+                .background(Color(.secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
             .padding(.horizontal, 16)
+        }
     }
 
     // MARK: - 继续播放
     private var continueSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("继续播放")
+            sectionHeader("继续播放", icon: "clock.arrow.circlepath")
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 ForEach(Array(app.recentPlays.prefix(4))) { item in
                     Button {
@@ -349,7 +397,7 @@ struct DiscoverView: View {
     // MARK: - 雷达歌单
     private var radarSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("雷达歌单")
+            sectionHeader("雷达歌单", icon: "waveform.path.ecg")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(shownRadar) { pl in
@@ -420,7 +468,7 @@ struct DiscoverView: View {
     // MARK: - 推荐歌单
     private var playlistSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("推荐歌单")
+            sectionHeader("推荐歌单", icon: "square.grid.2x2")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(playlists.prefix(12)) { pl in
@@ -453,7 +501,7 @@ struct DiscoverView: View {
     // MARK: - 热门榜单
     private var rankingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("热门榜单")
+            sectionHeader("热门榜单", icon: "chart.bar.fill")
             VStack(spacing: 8) {
                 ForEach(rankings.prefix(4)) { rank in
                     Button {
@@ -503,7 +551,7 @@ struct DiscoverView: View {
     private var newSongSection: some View {
         let items = Array(newSongs.prefix(10))
         return VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("新歌速递")
+            sectionHeader("新歌速递", icon: "music.note.list")
             VStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, song in
                     Button {

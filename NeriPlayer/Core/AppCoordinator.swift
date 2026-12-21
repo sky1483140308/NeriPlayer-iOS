@@ -28,6 +28,16 @@ final class AppCoordinator: ObservableObject {
     @Published var autoLocalSourceEnabled: Bool = true {
         didSet { UserDefaults.standard.set(autoLocalSourceEnabled, forKey: "netease_auto_local_source") }
     }
+    /// 用户数据层：喜欢 / 本地歌单 / 收藏歌单 / 下载 / 播放统计（对齐安卓媒体库）
+    let userLibrary = UserLibrary()
+    let sleepTimer = SleepTimer()
+    let downloadManager = DownloadManager()
+    /// 倍速（一起听房间内锁定 1.0）
+    @Published var playbackRate: Float = 1.0
+    /// 逐字 Karaoke 歌词开关
+    @Published var karaokeEnabled: Bool = UserDefaults.standard.bool(forKey: "karaoke_enabled") {
+        didSet { UserDefaults.standard.set(karaokeEnabled, forKey: "karaoke_enabled") }
+    }
     /// 当前实际播放音频来源标记（自动换源 / 试听片段时非空，用于播放栏徽标与提示）
     @Published var activeAudioSourceLabel: String?
     /// 试听片段等提示文案
@@ -46,6 +56,9 @@ final class AppCoordinator: ObservableObject {
     private var consecutivePlayFailures = 0
     /// 当前曲目已进行过的运行中失败刷新次数（原版 URL 刷新冷却：每首歌只刷新一次后转入失败推进）
     private var refreshAttempts = 0
+    /// 播放统计去重：同一首歌因续播/换源重复调用 applyResolution 时只记录一次
+    private var lastStatKey = ""
+    private var lastStatDate = Date.distantPast
 
     let engine = AudioEngine()
     let ltw = LTWClient()
@@ -88,6 +101,10 @@ final class AppCoordinator: ObservableObject {
         if UserDefaults.standard.object(forKey: "netease_auto_local_source") != nil {
             autoLocalSourceEnabled = UserDefaults.standard.bool(forKey: "netease_auto_local_source")
         }
+        if let rate = UserDefaults.standard.object(forKey: "playback_rate_v1") as? Float {
+            playbackRate = rate
+        }
+        engine.setRate(playbackRate)
         // 把子对象的变更转发给 AppCoordinator，保证观察 app 的视图能随一起听/账号状态刷新
         ltw.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.objectWillChange.send() }
@@ -101,6 +118,23 @@ final class AppCoordinator: ObservableObject {
         youtube.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.objectWillChange.send() }
         }.store(in: &cancellables)
+        userLibrary.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }.store(in: &cancellables)
+        sleepTimer.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }.store(in: &cancellables)
+        downloadManager.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }.store(in: &cancellables)
+        sleepTimer.onFire = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.engine.pause()
+                self.isPlaying = false
+                self.statusMessage = "睡眠定时已到，已暂停播放"
+            }
+        }
         ltw.onEvent = { [weak self] event in
             Task { @MainActor in self?.handleLTWEvent(event) }
         }
@@ -226,6 +260,12 @@ final class AppCoordinator: ObservableObject {
         } else {
             engine.pause()
             isPlaying = false
+        }
+        // 播放统计：同一首歌的续播/备用流切换不重复计数
+        if resolvedTrack.stableKey != lastStatKey || Date().timeIntervalSince(lastStatDate) > 30 {
+            userLibrary.record(track: resolvedTrack)
+            lastStatKey = resolvedTrack.stableKey
+            lastStatDate = Date()
         }
         await loadLyrics(for: resolvedTrack)
         activeLyricIndex = LyricParser.activeIndex(for: positionMs, in: lyrics)
@@ -484,6 +524,13 @@ final class AppCoordinator: ObservableObject {
     // MARK: - Track ended
     private func handleTrackEnded() {
         guard let finished = currentTrack else { return }
+        // 睡眠定时「播完本首停止」只暂停本机，不通知一起听房间
+        if sleepTimer.trackDidEnd() {
+            engine.pause()
+            isPlaying = false
+            statusMessage = "睡眠定时已到，已暂停本机播放"
+            return
+        }
         // 听众播完不自行切歌，等房主推进（下一次状态同步会切歌）
         if ltw.isInRoom && !isController {
             isPlaying = false
@@ -549,6 +596,14 @@ final class AppCoordinator: ObservableObject {
                                                      message: "本地文件不可用（请重新从「文件」导入）"))
             }
             return .success(ResolvedAudio(url: uri))
+        }
+
+        if track.channelId == SourceRegistry.subsonicId {
+            guard let url = SubsonicAPI.shared.streamURL(songId: track.audioId) else {
+                return .failure(StreamResolveFailure(kind: .definitive,
+                                                     message: "尚未設定 Subsonic 伺服器，請到設定頁填 URL / 帳號 / 密碼"))
+            }
+            return .success(ResolvedAudio(url: url))
         }
 
         if track.channelId == SourceRegistry.bilibiliId {
@@ -1164,6 +1219,95 @@ final class AppCoordinator: ObservableObject {
             lyrics = []
         }
         activeLyricIndex = LyricParser.activeIndex(for: positionMs, in: lyrics)
+    }
+
+    // MARK: - 0.4.0 library / playback actions
+
+    /// 播放任意 Track 队列（本地歌单 / 我喜欢 / 下载页共用）。
+    func play(tracks: [Track], startAt index: Int = 0) async {
+        guard !tracks.isEmpty else { return }
+        queue = tracks
+        currentIndex = min(max(0, index), queue.count - 1)
+        guard let track = currentTrack else { return }
+        await startLocal(track: track, startAtMs: 0, shouldPlay: true)
+        if ltw.isInRoom, let cur = currentTrack {
+            ltw.sendSetTrack(track: cur, queue: queue, currentIndex: currentIndex, positionMs: 0,
+                             shouldPlay: true, repeatMode: repeatMode, shuffleEnabled: shuffleEnabled)
+        }
+    }
+
+    func setPlaybackRate(_ rate: Float) {
+        if ltw.isInRoom {
+            statusMessage = "一起听房间内倍速固定 1，避免与成员不同步；离开房间后可调整"
+            return
+        }
+        engine.setRate(rate)
+        playbackRate = engine.playbackRate
+        UserDefaults.standard.set(playbackRate, forKey: "playback_rate_v1")
+    }
+
+    @discardableResult
+    func toggleFavoriteCurrent() -> Bool {
+        guard let track = currentTrack else { return false }
+        let added = userLibrary.toggleFavorite(track)
+        statusMessage = added ? "已加入我喜欢的歌单" : "已从我喜欢的歌单移除"
+        return added
+    }
+
+    func addCurrentToPlaylist(id: String) {
+        guard let track = currentTrack else { return }
+        userLibrary.add(track: track, to: id)
+        statusMessage = "已加入歌单"
+    }
+
+    func playDownloaded(_ entry: DownloadEntry) {
+        let url = UserLibrary.downloadsDirectory.appendingPathComponent(entry.fileName)
+        var track = entry.track
+        track.channelId = SourceRegistry.localId
+        track.mediaUri = url.absoluteString
+        track.streamUrl = nil
+        track.streamUrls = nil
+        track.stableKey = "local:\(entry.track.stableKey)"
+        Task { await playTrack(track) }
+    }
+
+    /// 把当前歌曲的完整音源下载到本地，供离线播放。试听片段与需付费歌曲会被拒绝。
+    func downloadCurrent() async {
+        guard let track = currentTrack else {
+            statusMessage = "还没有播放歌曲"
+            return
+        }
+        if track.channelId == SourceRegistry.localId {
+            statusMessage = "本地音乐已在本机，不需下载"
+            return
+        }
+        if userLibrary.isDownloaded(track) {
+            statusMessage = "已下载，可在音乐库「下载」页播放"
+            return
+        }
+        let audioURL: String
+        if let stream = track.streamUrl, !stream.isEmpty {
+            audioURL = stream
+        } else {
+            switch await resolveStream(for: track) {
+            case .success(let audio):
+                if audio.isPreview {
+                    statusMessage = "仅有试听片段，无法下载完整歌曲"
+                    return
+                }
+                audioURL = audio.url
+            case .failure(let failure):
+                statusMessage = "下载失败：\(failure.message)"
+                return
+            }
+        }
+        do {
+            let entry = try await downloadManager.download(track: track, urlString: audioURL)
+            userLibrary.addDownload(track: entry.track, fileName: entry.fileName, size: entry.size)
+            statusMessage = "已下载，可在音乐库「下载」页播放"
+        } catch {
+            statusMessage = error.localizedDescription
+        }
     }
 
     private func sameTrack(_ a: Track, _ b: Track) -> Bool {

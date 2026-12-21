@@ -896,6 +896,83 @@ final class NeteaseAPI: ObservableObject {
         return Playlist(id: id, name: name, coverUrl: cover, playCount: playCount,
                         trackCount: trackCount, creatorName: creator, desc: desc)
     }
+
+    // MARK: - Comments / cloud drive / playlist subscription (0.4.0)
+
+    /// Netease song comments (`/api/v1/resource/comments/R_SO_4_<id>`).
+    func comments(songId: String, page: Int = 1, limit: Int = 20) async throws -> (items: [NeteaseComment], total: Int) {
+        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
+        let json = try await apiGet("/api/v1/resource/comments/R_SO_4_\(songId)",
+                                    query: ["limit": "\(limit)", "offset": "\(max(0, (page - 1) * limit))"])
+        let total = intValue(json["total"]) ?? 0
+        let raw = json["comments"] as? [[String: Any]] ?? []
+        let items = raw.compactMap { dict -> NeteaseComment? in
+            guard let cid = int64Value(dict["commentId"]) else { return nil }
+            let user = (dict["user"] as? [String: Any])?["nickname"] as? String ?? "网易云用户"
+            let avatar = (dict["user"] as? [String: Any])?["avatarUrl"] as? String
+            let content = dict["content"] as? String ?? ""
+            let time = int64Value(dict["time"]).map { Date(timeIntervalSince1970: Double($0) / 1000) }
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MM-dd HH:mm"
+            return NeteaseComment(id: cid, user: user, avatar: avatar, content: content,
+                                  timeText: time.map { formatter.string(from: $0) } ?? "",
+                                  likedCount: intValue(dict["likedCount"]) ?? 0)
+        }
+        return (items, total)
+    }
+
+    /// Songs uploaded to the user's Netease cloud drive.
+    func cloudSongs(offset: Int = 0, limit: Int = 30) async throws -> [NeteaseCloudSong] {
+        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
+        let json = try await apiGet("/api/v1/cloud/get",
+                                    query: ["offset": "\(max(0, offset))", "limit": "\(limit)"])
+        let data = (json["data"] as? [[String: Any]]) ?? []
+        return data.compactMap { entry in
+            let song = (entry["song"] as? [String: Any]) ?? entry
+            guard let id = int64Value(song["id"]) else { return nil }
+            let parsed = parseSong(song)
+            return NeteaseCloudSong(
+                id: id,
+                name: parsed?.name ?? song["name"] as? String ?? "云盘歌曲",
+                artist: parsed?.artists.joined(separator: " / ") ?? "未知歌手",
+                album: parsed?.album,
+                durationMs: parsed?.durationMs,
+                coverUrl: parsed?.coverUrl
+            )
+        }
+    }
+
+    /// Follow / unfollow an online playlist.
+    func setPlaylistFavorite(id: Int64, follow: Bool) async throws {
+        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
+        _ = try await apiGet("/api/playlist/subscribe",
+                             query: ["id": "\(id)", "t": follow ? "1" : "2"])
+    }
+}
+
+// MARK: - Comments & cloud models
+
+struct NeteaseComment: Identifiable, Hashable, Sendable {
+    let id: Int64
+    let user: String
+    let avatar: String?
+    let content: String
+    let timeText: String
+    let likedCount: Int
+}
+
+struct NeteaseCloudSong: Identifiable, Hashable, Sendable {
+    let id: Int64
+    let name: String
+    let artist: String
+    let album: String?
+    let durationMs: Int?
+    let coverUrl: String?
+
+    var track: Track {
+        Track.netease(id: String(id), name: name, artist: artist,
+                      album: album, durationMs: durationMs, coverUrl: coverUrl)
+    }
 }
 
 // MARK: - Errors

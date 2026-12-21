@@ -13,6 +13,7 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var currentTrack: Track?
     @Published var volume: Float = 1.0
+    @Published private(set) var playbackRate: Float = 1.0
     @Published private(set) var eqEnabled = false
     @Published var eqBands: [Float] = Array(repeating: 0, count: 10) {
         didSet { applyEQ() }
@@ -22,8 +23,11 @@ final class AudioEngine: ObservableObject {
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
     private var cancellables = Set<AnyCancellable>()
     private var eqNode: AVAudioUnitEQ?
+    private var volumeBeforeDuck: Float = 1
+    private var wasPlayingBeforeDuck = false
 
     /// Called when a track ends naturally, so the coordinator can advance the queue.
     var onTrackEnded: (() -> Void)?
@@ -43,10 +47,42 @@ final class AudioEngine: ObservableObject {
             print("AudioSession setup failed: \(error)")
         }
         setupEQ()
+        setupInterruptionHandling()
     }
 
     deinit {
         if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
+        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+    }
+
+    /// 通话 / Siri / 闹钟中断时自动降音量，结束后恢复并续播（纯本机行为，不影响一起听房间）。
+    private func setupInterruptionHandling() {
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let typeValue = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+            Task { @MainActor in
+                switch type {
+                case .began:
+                    self.volumeBeforeDuck = self.volume
+                    self.wasPlayingBeforeDuck = self.isPlaying
+                    self.setVolume(max(0.05, self.volume * 0.2))
+                case .ended:
+                    self.setVolume(self.volumeBeforeDuck)
+                    let optionsValue = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                    let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+                    if self.wasPlayingBeforeDuck && options.contains(.shouldResume) {
+                        self.play()
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
     }
 
     // MARK: - EQ
@@ -110,6 +146,7 @@ final class AudioEngine: ObservableObject {
         installObservers(on: player, item: item)
         if autoplay {
             player.play()
+            player.rate = playbackRate
             isPlaying = true
         } else {
             player.pause()
@@ -230,6 +267,7 @@ final class AudioEngine: ObservableObject {
             isPlaying = false
         } else {
             player.play()
+            player.rate = playbackRate
             isPlaying = true
         }
     }
@@ -237,7 +275,15 @@ final class AudioEngine: ObservableObject {
     func play() {
         guard let player else { return }
         player.play()
+        player.rate = playbackRate
         isPlaying = true
+    }
+
+    /// 倍速播放（一起听房间内由协调器锁定为 1.0）。
+    func setRate(_ rate: Float) {
+        let clamped = min(2.0, max(0.5, rate))
+        playbackRate = clamped
+        player?.rate = clamped
     }
 
     func pause() {

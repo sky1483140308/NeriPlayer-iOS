@@ -108,6 +108,10 @@ struct SearchView: View {
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .task {
+                if let requested = UserDefaults.standard.string(forKey: "explore_requested_source") {
+                    source = requested
+                    UserDefaults.standard.removeObject(forKey: "explore_requested_source")
+                }
                 if history.isEmpty { history = SearchHistoryStore.load() }
                 if !exploreLoaded {
                     exploreLoaded = true

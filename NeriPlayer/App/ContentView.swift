@@ -22,7 +22,7 @@ struct ContentView: View {
             MiniPlayerHost(onExpand: { showPlayer = true }) {
                 LibraryView()
             }
-            .tabItem { Label("音乐库", systemImage: "music.note.list") }
+            .tabItem { Label("媒体库", systemImage: "music.note.list") }
             .tag(2)
 
             MiniPlayerHost(onExpand: { showPlayer = true }) {

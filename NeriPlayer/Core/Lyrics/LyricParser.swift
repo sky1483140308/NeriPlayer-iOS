@@ -1,11 +1,22 @@
 import Foundation
 
+/// A single word inside a YRC (karaoke) lyric line.
+struct LyricWord: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let text: String
+    /// Offset from the beginning of the line, in milliseconds.
+    let offsetMs: Int64
+    let durationMs: Int64
+}
+
 /// A single lyric line with timing.
 struct LyricLine: Identifiable, Equatable {
     let id = UUID()
     let timeMs: Int64
     let text: String
     let translation: String?
+    /// Non-empty for YRC lyrics; used by the word-synchronised karaoke view.
+    var words: [LyricWord] = []
 }
 
 /// Parses LRC (line-synced) and YRC (Karaoke word-synced) lyrics.
@@ -59,10 +70,38 @@ enum LyricParser {
             let tag = String(line[line.index(line.startIndex, offsetBy: 3)..<close])
             guard let timeMs = Int64(tag.trimmingCharacters(in: .whitespaces)) else { continue }
             let body = String(line[line.index(after: close)...])
-            let text = stripYRCMarkup(body)
-            if !text.isEmpty { lines.append(LyricLine(timeMs: timeMs, text: text, translation: nil)) }
+            let words = parseYRCWords(body)
+            let text = words.isEmpty ? stripYRCMarkup(body) : words.map { $0.text }.joined()
+            if !text.isEmpty {
+                lines.append(LyricLine(timeMs: timeMs, text: text, translation: nil, words: words))
+            }
         }
         return lines.sorted { $0.timeMs < $1.timeMs }
+    }
+
+    /// Extracts `(字,offset,duration)` word-level timings from a YRC line body.
+    private static func parseYRCWords(_ body: String) -> [LyricWord] {
+        var words: [LyricWord] = []
+        var i = body.startIndex
+        while i < body.endIndex {
+            if body[i] == "(", let close = body[i...].firstIndex(of: ")") {
+                let content = String(body[body.index(after: i)..<close])
+                let parts = content.split(separator: ",")
+                if let character = parts.first, !character.isEmpty {
+                    let offset = parts.count > 1 ? Int64(parts[1]) ?? 0 : 0
+                    let duration = parts.count > 2 ? Int64(parts[2]) ?? 0 : 0
+                    words.append(LyricWord(text: String(character), offsetMs: offset, durationMs: duration))
+                }
+                i = body.index(after: close)
+            } else {
+                let character = String(body[i])
+                if !character.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    words.append(LyricWord(text: character, offsetMs: 0, durationMs: 0))
+                }
+                i = body.index(after: i)
+            }
+        }
+        return words
     }
 
     private static func stripYRCMarkup(_ body: String) -> String {

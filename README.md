@@ -2,7 +2,7 @@
 
 一个精简的 iOS 版「音理音理（NeriPlayer）」，核心是 **和安卓/桌面端互通的「一起听」**，并补齐网易云的完整使用体验（对齐原项目 README 的功能设计）。
 
-这是一份**未签名源码工程**，需自行编译、签名、侧载。当前为 0.3.4，GitHub Actions 云端编译。已生成原生 AppIcon（红橙渐变 + 音符声波）。
+这是一份**未签名源码工程**，需自行编译、签名、侧载。当前为 0.4.0，GitHub Actions 云端编译。已生成原生 AppIcon（红橙渐变 + 音符声波）。
 
 ## 功能（对齐原项目平台现状）
 
@@ -38,7 +38,16 @@
 - 迷你播放栏挂在每个 Tab 内容底部（Tab 栏之上），不遮挡底部 Tab
 - 本地音乐播放（从「文件」App 导入）
 - 10 段均衡器界面
-- 原生 AppIcon + 红色主题色
+
+**0.4.0 向安卓看齐：**
+- 媒体库分区：本地 / 喜欢 / 歌单 / 下载 / 统计 / 云盘 / 自建服务器，安卓式分段切换
+- 本地「我喜欢的音乐」、自建歌单（新建 / 加入 / 删除）、收藏歌单（本地 + 网易云同步）
+- 离线下载：完整音源存到 App 沙盒，断网可播；试听片段与付费歌曲拒绝下载
+- 播放统计（今日 / 本周 / 总计、最常听歌手与歌曲）、网易云云盘、网易云评论区
+- 播放页：睡眠定时（播完本首 / N 分钟）、倍速、下载、加入歌单、AirPlay 输出路由、逐字卡拉 OK 歌词开关
+- 通话 / Siri / 闹钟中断自动降音量并在结束后恢复续播（纯本机，不影响一起听房间）
+- 自建音乐服务器（Subsonic / Navidrome / Airsonic）：URL / 账号 / 密码设置、搜索、播放、强制转码 MP3
+- 首页分区标题改为图标 + 标题 + 右箭头，并新增 B站音乐入口- 原生 AppIcon + 红色主题色
 
 **砍掉（iOS 上做不了或难度过高，同原项目差异）：**
 - USB 独占输出 / DLNA / UPnP
@@ -56,11 +65,13 @@ Core/
                 （旧 weapi 加密接口已被网易云风控返回空响应，故改用明文接口）
   Bilibili/     wbi 签名 + 搜索 + 明文 pagelist + DASH 纯音频流解析
   YouTube/      InnerTube 搜索 + 多客户端 player 回退 + Cookie/SAPISIDHASH 登录
-  Playback/     AVPlayer 播放引擎 + EQ
-  Lyrics/       LRC / YRC 歌词解析
+  Playback/     AVPlayer 播放引擎 + EQ + 睡眠定时 + 离线下载
+  Lyrics/       LRC / YRC 逐字歌词解析
   Local/        本地音乐（安全作用域书签）
+  Library/      用户数据层：喜欢 / 歌单 / 收藏 / 下载 / 播放统计
+  Subsonic/     Navidrome / Airsonic 相容 REST 客户端
   AppCoordinator  把播放、同步、歌词串起来的中枢（处理回声抑制、远端状态应用）
-Features/       发现 / 搜索 / 歌单详情 / 排行榜详情 / 登录 / 音乐库 / 一起听 / 设置 / 播放器 / 迷你播放条
+Features/       发现 / 探索 / 媒体库 / 歌单详情 / 排行榜详情 / 登录 / 一起听 / 设置 / 播放器 / 迷你播放条 / 评论
 ```
 
 ## 一起听协议（关键）
@@ -125,7 +136,7 @@ open NeriPlayer.xcodeproj
 - **播放地址需登录**：网易云现在要求登录态才返回 URL，未登录时搜索/歌单能看但点播放会提示检查登录
 - **EQ 界面** adjusts 参数但当前 AVPlayer 输出未接入 AVAudioUnitEQ 处理链（需改成 AVAudioEngine 播放才能生效）
 - 本地歌曲无法在房间分享（服务端明确拒绝 `channelId == "local"`）
-- 未做歌单云同步、听歌统计、评论、YouTube Music 音源等周边功能
+- Spotify / DLNA 投送 / GitHub-WebDAV 歌单同步 / Widget 暂未提供（需外部 Client ID、局域网权限或额外 App Group target）
 - 一起听房间仅支持在线歌曲（云端房间限制）
 
 ## 免责声明

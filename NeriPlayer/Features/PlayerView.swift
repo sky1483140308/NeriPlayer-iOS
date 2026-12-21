@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 
 /// 全屏播放页（对齐原版 NowPlayingScreen + LyricsScreen 的结构）：
 /// - 顶部：收起、封面/歌词分页切换、一起听状态
@@ -14,6 +15,11 @@ struct PlayerView: View {
     /// 全屏播放页下滑收起手势的跟手位移
     @State private var dismissOffset: CGFloat = 0
     @State private var isPullingDown = false
+    @State private var showMore = false
+    @State private var showSleepTimer = false
+    @State private var showComments = false
+    @State private var showSpeed = false
+    @State private var showAddToPlaylist = false
 
     private var track: Track? { app.currentTrack }
     private var durationMs: Int64 { max(0, Int64(track?.durationMs ?? 0)) }
@@ -87,11 +93,16 @@ struct PlayerView: View {
         .sheet(isPresented: $showQueue) {
             queueSheet
         }
+        .sheet(isPresented: $showMore) { moreSheet }
+        .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
+        .sheet(isPresented: $showSpeed) { speedSheet }
+        .sheet(isPresented: $showComments) { commentsSheet }
+        .sheet(isPresented: $showAddToPlaylist) { addToPlaylistSheet }
     }
 
     private func coverSide(geo: GeometryProxy) -> CGFloat {
         let w = geo.size.width - 72
-        let h = geo.size.height * 0.40
+        let h = geo.size.height * 0.32
         return max(160, min(min(w, h), 340))
     }
 
@@ -124,7 +135,7 @@ struct PlayerView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             Button {
                 dismiss()
             } label: {
@@ -138,34 +149,51 @@ struct PlayerView: View {
 
             Spacer(minLength: 0)
 
+            if app.ltw.isInRoom {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: app.ltw.isController ? "crown.fill" : "person.2.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(app.ltw.isController ? Color.orange : Color.blue)
+                        .frame(width: 40, height: 44)
+                    Circle()
+                        .fill(app.ltw.isConnected ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                        .offset(x: -8, y: 12)
+                }
+                .accessibilityLabel(app.ltw.isConnected ? "一起听已连接" : "一起听重连中")
+            }
+
             Picker("页面", selection: $page) {
                 Text("封面").tag(0)
                 Text("歌词").tag(1)
             }
             .pickerStyle(.segmented)
-            .frame(width: 150)
+            .frame(width: 120)
 
-            Spacer(minLength: 0)
-
-            Group {
-                if app.ltw.isInRoom {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: app.ltw.isController ? "crown.fill" : "person.2.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(app.ltw.isController ? Color.orange : Color.blue)
-                            .frame(width: 44, height: 44)
-                        Circle()
-                            .fill(app.ltw.isConnected ? Color.green : Color.orange)
-                            .frame(width: 8, height: 8)
-                            .offset(x: -10, y: 12)
-                    }
-                    .accessibilityLabel(app.ltw.isConnected ? "一起听已连接" : "一起听重连中")
-                } else {
-                    Color.clear.frame(width: 44, height: 44)
-                }
+            Button {
+                app.toggleFavoriteCurrent()
+            } label: {
+                Image(systemName: app.currentTrack.map { app.userLibrary.isFavorite($0) } ?? false
+                      ? "heart.fill" : "heart")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(app.currentTrack.map { app.userLibrary.isFavorite($0) } ?? false
+                                     ? Color.pink : Color.primary)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("喜欢")
+
+            Button { showMore = true } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 19, weight: .bold))
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("更多操作")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.top, 4)
     }
 
@@ -283,7 +311,9 @@ struct PlayerView: View {
                 LyricsScrollView(
                     lines: app.lyrics,
                     activeIndex: app.activeLyricIndex,
-                    onSeek: { ms in app.seek(to: ms) }
+                    onSeek: { ms in app.seek(to: ms) },
+                    karaoke: app.karaokeEnabled,
+                    positionMs: app.positionMs
                 )
                 .id(track?.stableKey ?? "none")
             }
@@ -319,6 +349,29 @@ struct PlayerView: View {
                         .font(.caption2.monospacedDigit())
                 }
                 .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 26)
+
+            // 对齐安卓播放页的快捷功能行：队列 / 定时 / 歌词 / 下载 / 更多
+            HStack(spacing: 0) {
+                controlButton(icon: "list.bullet", active: false, size: 17, label: "播放队列") {
+                    showQueue = true
+                }
+                controlButton(icon: app.sleepTimer.mode == .off ? "timer" : "timer.circle.fill",
+                              active: app.sleepTimer.mode != .off, size: 17, label: "睡眠定时") {
+                    showSleepTimer = true
+                }
+                controlButton(icon: "text.alignleft", active: page == 1, size: 17, label: "歌词") {
+                    withAnimation(.easeInOut(duration: 0.22)) { page = 1 }
+                }
+                controlButton(icon: app.currentTrack.map { app.userLibrary.isDownloaded($0) } ?? false
+                              ? "arrow.down.circle.fill" : "arrow.down.circle",
+                              active: false, size: 17, label: "下载") {
+                    Task { await app.downloadCurrent() }
+                }
+                controlButton(icon: "ellipsis.circle", active: false, size: 17, label: "更多") {
+                    showMore = true
+                }
             }
             .padding(.horizontal, 26)
 
@@ -460,6 +513,216 @@ struct PlayerView: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
+
+    // MARK: - More / timers / comments / speed / playlists
+
+    private var moreSheet: some View {
+        NavigationStack {
+            List {
+                Section("播放") {
+                    Button {
+                        showSpeed = true
+                    } label: {
+                        Label(String(format: "倍速播放（当前 %.2fx）", Double(app.playbackRate)), systemImage: "speedometer")
+                    }
+                    Button {
+                        showSleepTimer = true
+                    } label: {
+                        Label(app.sleepTimer.mode.label, systemImage: "timer")
+                    }
+                    NavigationLink {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("选择 AirPlay / 输出路由").font(.title3.weight(.semibold))
+                            RoutePickerView()
+                                .frame(height: 44)
+                            Text("目前输出装置由系统决定；iPhone 没有 USB DAC 独占模式，接入 USB DAC 时系统会自动切换路由，实际取 sample rate 由系统与 DAC 协商。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding()
+                        .navigationTitle("音频输出")
+                        .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        Label("选择 AirPlay / 输出路由", systemImage: "airplayaudio")
+                    }
+                }
+                Section("歌曲") {
+                    Button { showComments = true } label: {
+                        Label("评论", systemImage: "bubble.left.and.bubble.right")
+                    }
+                    Button { showAddToPlaylist = true } label: {
+                        Label("加入歌单", systemImage: "music.note.list")
+                    }
+                    Button {
+                        Task { await app.downloadCurrent() }
+                    } label: {
+                        Label("下载（离线播放）", systemImage: "arrow.down.circle")
+                    }
+                    Toggle("开启逐字卡拉 OK 歌词", isOn: Binding(
+                        get: { app.karaokeEnabled },
+                        set: { app.karaokeEnabled = $0 }
+                    ))
+                }
+                Section {
+                    Text("iOS 不提供 USB DAC 独占 / bit-perfect、悬浮窗歌词与状态栏歌词；其余播放功能尽量与安卓版一致。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("更多操作")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showMore = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var sleepTimerSheet: some View {
+        NavigationStack {
+            List {
+                Section("睡眠定时") {
+                    ForEach(Array(sleepOptions.enumerated()), id: \.offset) { _, option in
+                        Button {
+                            app.sleepTimer.start(option.mode)
+                            showSleepTimer = false
+                            app.statusMessage = option.mode == .off ? "已取消睡眠定时" : "睡眠定时：\(option.mode.label)"
+                        } label: {
+                            HStack {
+                                Label(option.label, systemImage: option.icon)
+                                Spacer()
+                                if app.sleepTimer.mode == option.mode {
+                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                    }
+                }
+                if app.sleepTimer.mode != .off {
+                    Section {
+                        Text("剩余 \(app.sleepTimer.remainingSeconds / 60) 分 \(app.sleepTimer.remainingSeconds % 60) 秒")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    Text("睡眠定时只影响本机播放，不会改变一起听房间其他成员的进度。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("睡眠定时")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showSleepTimer = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private var sleepOptions: [(label: String, icon: String, mode: SleepTimerMode)] {
+        [
+            ("不开启", "xmark.circle", .off),
+            ("播完本首停止", "music.note", .endOfTrack),
+            ("15 分钟后淡出并暂停", "timer", .minutes(15)),
+            ("30 分钟后淡出并暂停", "timer", .minutes(30)),
+            ("60 分钟后淡出并暂停", "timer", .minutes(60)),
+            ("播完本首后只暂停本机（一起听不受影响）", "person.2", .endOfTrack)
+        ]
+    }
+
+    private var speedSheet: some View {
+        NavigationStack {
+            List {
+                Section("倍速") {
+                    ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                        Button {
+                            app.setPlaybackRate(Float(rate))
+                            showSpeed = false
+                        } label: {
+                            HStack {
+                                Text(String(format: "%.2fx", rate))
+                                Spacer()
+                                if abs(app.playbackRate - Float(rate)) < 0.01 {
+                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Text("一起听房间内倍速固定 1，避免与成员不同步；离开房间后可调整。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("播放速度")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showSpeed = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private var addToPlaylistSheet: some View {
+        NavigationStack {
+            List {
+                if app.userLibrary.playlists.isEmpty {
+                    Text("还没有自建歌单，先在「媒体库 → 歌单」点「新建歌单」建立")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(app.userLibrary.playlists) { list in
+                    Button {
+                        app.addCurrentToPlaylist(id: list.id)
+                        showAddToPlaylist = false
+                    } label: {
+                        HStack {
+                            Image(systemName: "music.note.list")
+                            Text(list.name)
+                            Spacer()
+                            Text("\(list.tracks.count) 首").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("加入歌单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showAddToPlaylist = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    @ViewBuilder
+    private var commentsSheet: some View {
+        if let track = track {
+            CommentsView(track: track)
+        } else {
+            NavigationStack {
+                Text("还没有播放歌曲").foregroundStyle(.secondary)
+                    .navigationTitle("评论")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+    }
+}
+
+// MARK: - AirPlay / output route
+
+struct RoutePickerView: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .label
+        view.activeTintColor = .systemBlue
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
 // MARK: - Lyrics
@@ -470,6 +733,8 @@ private struct LyricsScrollView: View {
     let lines: [LyricLine]
     let activeIndex: Int?
     let onSeek: (Int64) -> Void
+    let karaoke: Bool
+    let positionMs: Int64
 
     @State private var lastScrolledIndex: Int?
 
@@ -510,12 +775,26 @@ private struct LyricsScrollView: View {
         }
     }
 
+    /// YRC 逐字歌词：按每个字的起始时间着色，未唱到的字保持浅色。
+    private func lyricText(line: LyricLine, active: Bool) -> Text {
+        if karaoke && active && !line.words.isEmpty {
+            var composed = Text("")
+            for word in line.words {
+                let reached = positionMs >= line.timeMs + word.offsetMs
+                composed = composed + Text(word.text)
+                    .foregroundStyle(reached ? Color.primary : Color.secondary.opacity(0.45))
+            }
+            return composed.font(.system(size: 19, weight: .bold))
+        }
+        return Text(line.text)
+            .font(.system(size: 19, weight: active ? .bold : .regular))
+            .foregroundStyle(active ? Color.primary : Color.secondary.opacity(0.72))
+    }
+
     private func lyricRow(idx: Int, line: LyricLine) -> some View {
         let active = idx == activeIndex
         return VStack(alignment: .leading, spacing: 4) {
-            Text(line.text)
-                .font(.system(size: 19, weight: active ? .bold : .regular))
-                .foregroundStyle(active ? Color.primary : Color.secondary.opacity(0.72))
+            lyricText(line: line, active: active)
                 .scaleEffect(active ? 1.05 : 1.0, anchor: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

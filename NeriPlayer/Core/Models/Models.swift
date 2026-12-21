@@ -382,6 +382,7 @@ enum SourceRegistry {
     static let bilibiliId = "bilibili"
     static let youtubeMusicId = "youtubeMusic"
     static let localId = "local"
+    static let subsonicId = "subsonic"
 
     static func displayName(_ id: String) -> String {
         switch id {
@@ -389,6 +390,7 @@ enum SourceRegistry {
         case bilibiliId:     return "哔哩哔哩"
         case youtubeMusicId: return "YouTube Music"
         case localId:        return "本地音乐"
+        case subsonicId:     return "自建音乐服务器"
         default:             return id
         }
     }

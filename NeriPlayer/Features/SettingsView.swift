@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 
 struct SettingsView: View {
     @EnvironmentObject var app: AppCoordinator
@@ -201,12 +202,66 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                // MARK: 播放行为（对齐安卓）
+                Section("播放行为") {
+                    Toggle("逐字卡拉 OK 歌词（YRC）", isOn: Binding(
+                        get: { app.karaokeEnabled },
+                        set: { app.karaokeEnabled = $0 }
+                    ))
+                    HStack {
+                        Text("倍速播放")
+                        Spacer()
+                        Text(String(format: "%.2fx", Double(app.playbackRate)))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("倍速在播放页「更多」中调整；一起听房间内固定 1.0。通话 / Siri / 闹钟中断期间会自动降到约 20% 音量，结束后恢复并续播，纯本机行为。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                // MARK: 音频输出
+                Section("音频输出") {
+                    RoutePickerView()
+                        .frame(height: 44)
+                    Text("取樣率為系統音訊工作階段的目前值，隨輸出裝置由系統決定。iOS 沒有 USB DAC 獨占模式：App 無法繞過系統混音器、強制 bit-perfect 或指定 DAC 取樣率；接 USB DAC 時系統會自動切換路由。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                // MARK: 本机数据
+                Section("本机数据") {
+                    HStack {
+                        Text("我喜欢的音乐")
+                        Spacer()
+                        Text("\(app.userLibrary.favorites.count) 首").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("本地歌单")
+                        Spacer()
+                        Text("\(app.userLibrary.playlists.count) 个").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("收藏歌单")
+                        Spacer()
+                        Text("\(app.userLibrary.savedPlaylists.count) 个").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("离线下载")
+                        Spacer()
+                        Text("\(app.userLibrary.downloads.count) 首").foregroundStyle(.secondary)
+                    }
+                    Button("清除播放统计", role: .destructive) { app.userLibrary.clearStats() }
+                    Button("删除全部下载", role: .destructive) { app.userLibrary.removeAllDownloads() }
+                    Text("所有数据只保存在本机，不包含账号密码与串流地址。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 // MARK: 关于
                 Section("关于") {
-                    Text("音理 iOS · 0.3.4").foregroundStyle(.secondary)
+                    Text("音理 iOS · 0.4.0").foregroundStyle(.secondary)
                     Text("手势：播放页下滑收起、封面双击播放/暂停；迷你播放栏左右滑切歌、上滑展开；弹窗/登录页左边缘右滑关闭；播放队列等面板支持下滑关闭。")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("已移除：USB 独占 / DLNA、悬浮窗歌词 / 状态栏歌词 / CarPlay、卡拉 OK 人声分离。")
+                    Text("0.4.0 向安卓看齐：媒体库分区（本地 / 喜欢 / 歌单 / 下载 / 统计 / 云盘）、本地歌单与收藏、离线下载、播放统计、网易云评论、睡眠定时、倍速、逐字歌词、AirPlay 输出、通话降音量。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("iOS 系统限制无法实现：USB DAC 独占 / bit-perfect、悬浮窗歌词 / 状态栏歌词、CarPlay、卡拉 OK 人声分离。Spotify / DLNA / GitHub-WebDAV 同步需要外部凭证或局域网权限，暂未提供。")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("一起听对接 NeriPlayer-LTW 官方协议，可与安卓端、桌面端互通。")
                         .font(.caption).foregroundStyle(.secondary)

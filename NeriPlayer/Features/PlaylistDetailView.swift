@@ -72,6 +72,16 @@ struct PlaylistDetailView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                Button {
+                    Task { await toggleSave() }
+                } label: {
+                    Label(app.userLibrary.isSavedPlaylist(playlist.id)
+                          ? "取消收藏歌单" : "收藏歌单",
+                          systemImage: app.userLibrary.isSavedPlaylist(playlist.id)
+                          ? "heart.fill" : "heart")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
             }
 
             Section {
@@ -93,6 +103,22 @@ struct PlaylistDetailView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func toggleSave() async {
+        let item = SavedPlaylist(id: playlist.id, name: playlist.name,
+                                 coverUrl: playlist.coverUrl, trackCount: playlist.trackCount,
+                                 creatorName: playlist.creatorName)
+        let already = app.userLibrary.isSavedPlaylist(playlist.id)
+        do {
+            try await app.netease.setPlaylistFavorite(id: playlist.id, follow: !already)
+            app.userLibrary.toggleSavedPlaylist(item)
+            app.statusMessage = already ? "已取消收藏歌单" : "已收藏歌单"
+        } catch {
+            // 未登录或接口失败时仍保留本机收藏，方便以后同步
+            app.userLibrary.toggleSavedPlaylist(item)
+            app.statusMessage = "本地收藏已更新，但同步失败：\(error.localizedDescription)"
         }
     }
 

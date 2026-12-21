@@ -1249,7 +1249,6 @@ final class AppCoordinator: ObservableObject {
             currentIndex = 0
             engine.pause()
             isPlaying = false
-            currentTrack = nil
             return
         }
         currentIndex = max(0, min(currentIndex - removedBeforeCurrent, queue.count - 1))

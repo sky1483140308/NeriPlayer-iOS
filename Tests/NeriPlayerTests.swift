@@ -163,6 +163,7 @@ final class SleepTimerTests: XCTestCase {
     }
 }
 
+@MainActor
 final class DownloadManagerTests: XCTestCase {
     func testExtensionFromURLOrMime() {
         XCTAssertEqual(DownloadManager.fileExtension(for: URL(string: "https://x/song.m4a")!, mime: "audio/mp4"), "m4a")

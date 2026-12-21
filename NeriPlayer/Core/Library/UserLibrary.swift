@@ -125,6 +125,13 @@ final class UserLibrary: ObservableObject {
         favorites.contains { $0.stableKey == track.stableKey }
     }
 
+    /// 幂等加入喜欢（云端 reconcile 用），已存在时不重复插入。
+    func add(favorite track: Track) {
+        guard !isFavorite(track) else { return }
+        favorites.insert(track, at: 0)
+        persist(favorites, Key.favorites)
+    }
+
     /// Returns true when the song is now in "我喜欢的音乐".
     @discardableResult
     func toggleFavorite(_ track: Track) -> Bool {

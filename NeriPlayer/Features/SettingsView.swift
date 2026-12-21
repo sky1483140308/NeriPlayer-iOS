@@ -154,6 +154,26 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                // MARK: Spotify
+                Section("Spotify") {
+                    NavigationLink {
+                        SpotifyView().environmentObject(app)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "music.note").foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.spotify.isLinked ? "已连结 Spotify" : "连结 Spotify")
+                                if app.spotify.isLinked {
+                                    Text(app.spotify.isPremium ? "Premium · 可控制播放" : "免费账号 · 可用换源播放")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    Text("需要你自己的 Spotify Client ID（developer.spotify.com/dashboard，Redirect URI 填 neriplayer://spotify-callback）。连结后可搜索、看歌单与收藏；爱心可同步到 Spotify 已按赞的歌曲。完整歌曲由 Spotify 播放需 Premium，免费账号请用换源播放。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 // MARK: 音质
                 Section("播放音质") {
                     Picker("音质", selection: Binding(
@@ -256,7 +276,7 @@ struct SettingsView: View {
 
                 // MARK: 关于
                 Section("关于") {
-                    Text("音理 iOS · 0.4.1").foregroundStyle(.secondary)
+                    Text("音理 iOS · 0.5.0").foregroundStyle(.secondary)
                     Text("手势：播放页下滑收起、封面双击播放/暂停；迷你播放栏左右滑切歌、上滑展开；弹窗/登录页左边缘右滑关闭；播放队列等面板支持下滑关闭。")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("0.4.1 向安卓看齐：媒体库分区（本地 / 喜欢 / 歌单 / 下载 / 统计 / 云盘）、本地歌单与收藏、离线下载、播放统计、网易云评论、睡眠定时、倍速、逐字歌词、AirPlay 输出、通话降音量。")

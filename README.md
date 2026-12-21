@@ -2,7 +2,7 @@
 
 一个精简的 iOS 版「音理音理（NeriPlayer）」，核心是 **和安卓/桌面端互通的「一起听」**，并补齐网易云的完整使用体验（对齐原项目 README 的功能设计）。
 
-这是一份**未签名源码工程**，需自行编译、签名、侧载。当前为 0.4.1，GitHub Actions 云端编译。已生成原生 AppIcon（红橙渐变 + 音符声波）。
+这是一份**未签名源码工程**，需自行编译、签名、侧载。当前为 0.5.0，GitHub Actions 云端编译。已生成原生 AppIcon（红橙渐变 + 音符声波）。
 
 ## 功能（对齐原项目平台现状）
 
@@ -38,6 +38,13 @@
 - 迷你播放栏挂在每个 Tab 内容底部（Tab 栏之上），不遮挡底部 Tab
 - 本地音乐播放（从「文件」App 导入）
 - 10 段均衡器界面
+
+**0.5.0 严格按安卓源码对齐：**
+- 锁屏 / 控制中心：写入 MPNowPlayingInfoCenter（标题 / 歌手 / 专辑 / 封面 / 时长 / 进度 / 速率 / 队列序号），注册 MPRemoteCommandCenter（播放暂停 / 上下曲 / 拖动进度 / 喜欢），对应安卓 MediaSession metadata + playbackState + 常驻通知。
+- 爱心：网易云登录曲目按安卓 `buildSongLikeParams` 调 `/weapi/radio/like`（alg=itembased, trackId, like, time=3），同步到账号「我喜欢的音乐」并本地双写；支持同步到 Spotify 已按赞歌曲。
+- 歌单：按 `/weapi/user/playlist` + `/weapi/song/like/get` 拉取网易云收藏歌单与「我喜欢」，按 `specialType==5 && creator.userId==uid` 识别liked歌单，按 `/api/v6/playlist/detail?s=8` 展开曲目；媒体库「歌单」分区直接展示与播放。
+- 评论：媒体库新增「评论」一级分区（播放页 sheet 保留）。
+- Spotify：Client ID + PKCE OAuth（ASWebAuthenticationSession，回调 `neriplayer://spotify-callback`）、搜索 / 我的歌单 / 收藏歌曲、爱心与歌单收藏同步、Web API 播放控制（需 Premium）。
 
 **0.4.1 向安卓看齐：**
 - 媒体库分区：本地 / 喜欢 / 歌单 / 下载 / 统计 / 云盘 / 自建服务器，安卓式分段切换

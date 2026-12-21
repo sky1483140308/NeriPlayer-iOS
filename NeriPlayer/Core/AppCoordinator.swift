@@ -66,6 +66,9 @@ final class AppCoordinator: ObservableObject {
     let bilibili = BilibiliAPI.shared
     let youtube = YouTubeMusicAPI.shared
     let local = LocalLibrary()
+    let spotify = SpotifyAPI.shared
+    /// 供 ASWebAuthenticationSession 等无 SwiftUI 环境的回调使用（弱引用，不额外创建实例）。
+    static weak var shared: AppCoordinator?
 
     var currentSourceName: String { SourceRegistry.displayName(activeSource) }
 
@@ -85,6 +88,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     init() {
+        Self.shared = self
         if let saved = UserDefaults.standard.string(forKey: "active_source") {
             activeSource = saved
         }
@@ -166,6 +170,16 @@ final class AppCoordinator: ObservableObject {
         }
         engine.onPlaybackFailed = { [weak self] reason in
             Task { @MainActor in self?.handlePlaybackFailed(reason) }
+        }
+        // 锁屏 / 控制中心远程控制（对齐安卓 MediaSessionCallback）
+        engine.onRemoteNext = { [weak self] in Task { @MainActor in self?.skipNext() } }
+        engine.onRemotePrevious = { [weak self] in Task { @MainActor in self?.skipPrevious() } }
+        engine.onRemoteToggleFavorite = { [weak self] in
+            Task { @MainActor in _ = self?.toggleFavoriteCurrent() }
+        }
+        engine.onNowPlayingQueueInfo = { [weak self] in
+            guard let self else { return (0, 0) }
+            return (self.currentIndex, self.queue.count)
         }
     }
 
@@ -1268,12 +1282,85 @@ final class AppCoordinator: ObservableObject {
         UserDefaults.standard.set(playbackRate, forKey: "playback_rate_v1")
     }
 
+    /// 爱心（对齐安卓 NowPlayingFavorites + NeteaseFavoriteSync）：
+    /// 网易云曲目在登录状态下同步到账号「我喜欢」（/weapi/radio/like），同时本地双写；
+    /// 非网易云 / 未登录只写本地歌单。失败时保留本地改动并明确提示。
     @discardableResult
     func toggleFavoriteCurrent() -> Bool {
         guard let track = currentTrack else { return false }
         let added = userLibrary.toggleFavorite(track)
-        statusMessage = added ? "已加入我喜欢的歌单" : "已从我喜欢的歌单移除"
+        let isNetease = track.channelId == SourceRegistry.neteaseId
+        if isNetease, netease.isLoggedIn {
+            Task { @MainActor in
+                do {
+                    try await netease.setLiked(songId: track.audioId, liked: added)
+                    statusMessage = added ? "已加入网易云「我喜欢的音乐」" : "已从网易云「我喜欢的音乐」移除"
+                    await refreshNeteaseLibrary()
+                } catch {
+                    statusMessage = "本地已更新，但同步网易云失败：\(error.localizedDescription)"
+                }
+            }
+        } else {
+            statusMessage = added ? "已加入本地「我喜欢的音乐」" : "已从本地「我喜欢的音乐」移除"
+        }
+        // 对齐 IPA5「爱心跨来源同步」：按歌名+歌手匹配 Spotify 同一首歌后同步点赞。
+        // 仅在用户已连结 Spotify 且授权含 user-library-modify 时尝试；匹配不到不擅自加。
+        if spotify.isLinked && spotify.grantedScopes.contains("user-library-modify") {
+            Task { @MainActor in
+                do {
+                    let results = try await spotify.search(keyword: "\(track.name) \(track.artist)", limit: 5)
+                    let needle = track.name.lowercased()
+                    let artist = track.artist.lowercased()
+                    guard let match = results.first(where: { item in
+                        item.name.lowercased() == needle &&
+                        (item.artist.lowercased().contains(artist) || artist.contains(item.artist.lowercased()))
+                    }) else { return }
+                    try await spotify.setLiked(trackID: match.id, liked: added)
+                } catch {
+                    // 跨源同步失败不影响本地/网易云主链路，仅提示
+                    statusMessage = "已更新主账号，但同步 Spotify 失败：\(error.localizedDescription)"
+                }
+            }
+        }
         return added
+    }
+
+    /// 拉取网易云「我喜欢的音乐」与收藏歌单（对齐安卓 NeteasePlaylistCacheRepository + reconcile）。
+    @Published var remotePlaylists: [RemotePlaylist] = []
+    @Published var remoteLikedIDs: Set<String> = []
+    @Published var neteaseLibrarySyncedAt: Date?
+    func refreshNeteaseLibrary() async {
+        guard netease.isLoggedIn else {
+            remotePlaylists = []
+            remoteLikedIDs = []
+            return
+        }
+        do {
+            async let playlists = netease.userPlaylists()
+            async let liked = netease.likedSongIds()
+            let (list, ids) = try await (playlists, liked)
+            remotePlaylists = list
+            remoteLikedIDs = Set(ids)
+            neteaseLibrarySyncedAt = Date()
+            // 对齐安卓 reconcile：把云端喜欢的歌曲补全到本地「我喜欢」歌单。
+            await reconcileLikedWithLocal(ids)
+        } catch {
+            statusMessage = "同步网易云歌单失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func reconcileLikedWithLocal(_ ids: [String]) async {
+        let existing = Set(userLibrary.favorites.filter { $0.channelId == SourceRegistry.neteaseId }.map(\.audioId))
+        let missing = ids.filter { !existing.contains($0) }
+        guard !missing.isEmpty else { return }
+        // 逐批取详情，避免单次请求过大；失败不影响已取得的部分。
+        for chunk in stride(from: 0, to: missing.count, by: 100) {
+            let batch = Array(missing[chunk..<min(chunk + 100, missing.count)])
+            guard let songs = try? await netease.songs(byIDs: batch) else { continue }
+            for song in songs {
+                userLibrary.add(favorite: song.track)
+            }
+        }
     }
 
     func addCurrentToPlaylist(id: String) {

@@ -2,8 +2,39 @@ import Foundation
 import CommonCrypto
 import Security
 
+// MARK: - 远端歌单（对齐安卓 NeteaseRemotePlaylist / NeteasePlaylistDetail）
+struct RemotePlaylist: Identifiable, Hashable, Sendable {
+    let id: Int64
+    let name: String
+    let coverUrl: String?
+    let trackCount: Int
+    let creatorID: Int64
+    let specialType: Int
+    var isLiked: Bool { specialType == 5 }
+
+    init?(dict: [String: Any], currentUID: Int64) {
+        guard let id = (dict["id"] as? NSNumber)?.int64Value ?? Int64(dict["id"] as? String ?? ""),
+              id > 0 else { return nil }
+        self.id = id
+        name = dict["name"] as? String ?? "未命名歌单"
+        coverUrl = dict["coverImgUrl"] as? String
+        trackCount = (dict["trackCount"] as? NSNumber)?.intValue ?? 0
+        let creator = dict["creator"] as? [String: Any]
+        creatorID = (creator?["userId"] as? NSNumber)?.int64Value ?? currentUID
+        specialType = (dict["specialType"] as? NSNumber)?.intValue ?? 0
+    }
+}
+
+struct RemotePlaylistDetail: Identifiable, Hashable, Sendable {
+    let id: Int64
+    let name: String
+    let coverUrl: String?
+    let trackIds: [Int64]
+    let tracks: [NeteaseSong]
+}
+
 // MARK: - Song model
-struct NeteaseSong: Codable, Identifiable, Hashable {
+struct NeteaseSong: Codable, Identifiable, Hashable, Sendable {
     let id: Int64
     let name: String
     let artists: [String]
@@ -878,6 +909,104 @@ final class NeteaseAPI: ObservableObject {
             throw NeteaseError.badResponse
         }
         return (json, http)
+    }
+
+    // MARK: - 账号同步（对齐安卓 NeteaseClient.FavoriteSession / getUserPlaylists）
+    /// 安卓 `buildSongLikeParams`：alg=itembased, trackId, like, time="3"，POST /weapi/radio/like（WEAPI 加密）。
+    func setLiked(songId: String, liked: Bool) async throws {
+        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
+        let params: [String: Any] = [
+            "alg": "itembased",
+            "trackId": songId,
+            "like": liked,
+            "time": "3"
+        ]
+        let (json, _) = try await weapiRaw(path: "/weapi/radio/like", params: params)
+        let code = intValue(json["code"]) ?? -1
+        guard code == 200 else {
+            throw NeteaseError.apiError(code, message(json))
+        }
+    }
+
+    /// 安卓 `/weapi/song/like/get`：账号「我喜欢的音乐」全部歌曲 ID。
+    func likedSongIds() async throws -> [String] {
+        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
+        guard let uid else {
+            // 未缓存 uid 时先从账号接口取（对齐安卓 getCurrentUserId）
+            let account = try await apiGetChecked("/api/w/nuser/account/get", query: [:])
+            let profile = (account["profile"] as? [String: Any]) ?? account
+            guard let id = int64Value(profile["userId"]) ?? int64Value(profile["uid"]), id > 0 else {
+                throw NeteaseError.notLoggedIn
+            }
+            return try await likedSongIds(uid: id)
+        }
+        return try await likedSongIds(uid: uid)
+    }
+
+    private func likedSongIds(uid: Int64) async throws -> [String] {
+        let (json, _) = try await weapiRaw(path: "/weapi/song/like/get", params: ["uid": "\(uid)"])
+        let code = intValue(json["code"]) ?? -1
+        guard code == 200, let ids = json["ids"] as? [Any] else {
+            throw NeteaseError.apiError(code, message(json))
+        }
+        return ids.compactMap { int64Value($0) }.map(String.init)
+    }
+
+    /// 安卓 `getUserPlaylists`：uid/offset/limit/includeVideo=true。
+    func userPlaylists(uid: Int64? = nil, limit: Int = 100) async throws -> [RemotePlaylist] {
+        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
+        let targetUID: Int64
+        if let uid { targetUID = uid }
+        else if let cached = self.uid { targetUID = cached }
+        else {
+            let account = try await apiGetChecked("/api/w/nuser/account/get", query: [:])
+            let profile = (account["profile"] as? [String: Any]) ?? account
+            guard let id = int64Value(profile["userId"]) ?? int64Value(profile["uid"]), id > 0 else {
+                throw NeteaseError.notLoggedIn
+            }
+            targetUID = id
+        }
+        let (json, _) = try await weapiRaw(path: "/weapi/user/playlist", params: [
+            "uid": "\(targetUID)", "offset": "0", "limit": "\(limit)", "includeVideo": "true"
+        ])
+        let code = intValue(json["code"]) ?? -1
+        guard code == 200, let lists = json["playlist"] as? [[String: Any]] else {
+            throw NeteaseError.apiError(code, message(json))
+        }
+        return lists.compactMap { RemotePlaylist(dict: $0, currentUID: targetUID) }
+    }
+
+    /// 安卓 `getLikedPlaylistId`：creator.userId == uid && specialType == 5（不靠歌单名）。
+    func likedPlaylistId() async throws -> Int64? {
+        guard let uid else { return nil }
+        let lists = try await userPlaylists(uid: uid, limit: 1000)
+        return lists.first { $0.isLiked && $0.creatorID == uid }?.id
+    }
+
+    /// 安卓 `getPlaylistDetail` + `getSongDetail`：批量取歌曲详情（补齐云端喜欢列表的歌名/封面）。
+    func songs(byIDs ids: [String]) async throws -> [NeteaseSong] {
+        guard !ids.isEmpty else { return [] }
+        let batch = Array(ids.prefix(300))
+        let joined = batch.joined(separator: ",")
+        let c = "[" + batch.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
+        let data = try await apiGetChecked("/api/v3/song/detail", query: ["c": c, "ids": joined])
+        let songs = (data["songs"] as? [[String: Any]]) ?? []
+        return songs.compactMap(parseSong)
+    }
+
+    /// 安卓 `getPlaylistDetail`：/api/v6/playlist/detail?s=8（包含 trackIds）。
+    func remotePlaylistDetail(id: Int64) async throws -> RemotePlaylistDetail {
+        let data = try await apiGetChecked("/api/v6/playlist/detail", query: [
+            "id": "\(id)", "s": "8", "n": "100000"
+        ])
+        let playlist = (data["playlist"] as? [String: Any]) ?? [:]
+        let name = playlist["name"] as? String ?? "网易云歌单"
+        let trackIds = ((playlist["trackIds"] as? [[String: Any]]) ?? [])
+            .compactMap { int64Value($0["id"]) }
+        let tracks = ((playlist["tracks"] as? [[String: Any]]) ?? []).compactMap(parseSong)
+        let cover = playlist["coverImgUrl"] as? String
+        return RemotePlaylistDetail(id: id, name: name, coverUrl: cover,
+                                    trackIds: trackIds, tracks: tracks)
     }
 
     // MARK: - Parsing

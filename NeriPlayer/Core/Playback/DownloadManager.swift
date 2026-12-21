@@ -58,7 +58,7 @@ final class DownloadManager: ObservableObject {
         let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
         guard size > 0 else { throw DownloadError.empty }
 
-        let ext = Self.extension(for: url, mime: mime)
+        let ext = Self.fileExtension(for: url, mime: mime)
         let safeName = Self.safeFileName("\(track.name)-\(track.artist)") + "." + ext
         let destination = UserLibrary.downloadsDirectory.appendingPathComponent(safeName)
         try? FileManager.default.removeItem(at: destination)
@@ -67,7 +67,7 @@ final class DownloadManager: ObservableObject {
         return DownloadEntry(track: track, fileName: safeName, size: size, downloadedAt: Date())
     }
 
-    private static func extension(for url: URL, mime: String) -> String {
+    private static func fileExtension(for url: URL, mime: String) -> String {
         let raw = (url.pathExtension as NSString).lowercased
         if ["m4a", "mp3", "aac", "mp4", "flac", "ogg", "wav"].contains(raw) { return raw }
         if mime.contains("flac") { return "flac" }

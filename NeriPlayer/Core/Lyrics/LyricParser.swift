@@ -20,8 +20,9 @@ struct LyricLine: Identifiable, Equatable {
 }
 
 /// Parses LRC (line-synced) and YRC (Karaoke word-synced) lyrics.
-/// For YRC we fall back to line timing with rich text preserved; full per-word
-/// karaoke animation is a stretch goal — line highlighting works reliably.
+/// Netease YRC lines look like `[12580,3470](12580,250,0)难(12830,300,0)以`:
+/// the header is `[absoluteStartMs,lineDurationMs]` and each word marker contains
+/// its absolute start / duration / flag, followed by the word text.
 enum LyricParser {
 
     // MARK: - LRC
@@ -57,21 +58,27 @@ enum LyricParser {
     }
 
     // MARK: - YRC (word-synced)
-    /// YRC format: [t:ms,duration](char)(char,t)...  We extract the line start
-    /// time and plain text. Each character keeps its own timing in `words` for
-    /// future per-word highlighting; currently line-level highlight is used.
+    /// Supports the real Netease YRC format `[12580,3470](12580,250,0)难(12830,300,0)以`
+    /// and the older `[t:12580](难,0,250)` variant. Word offsets are normalised to be
+    /// relative to the line start so the karaoke view can simply compare with `positionMs`.
     static func parseYRC(_ yrc: String?) -> [LyricLine] {
         guard let yrc, !yrc.isEmpty else { return [] }
         var lines: [LyricLine] = []
         for rawLine in yrc.split(separator: "\n") {
-            let line = String(rawLine)
-            guard line.hasPrefix("[t:") else { continue }
-            guard let close = line.firstIndex(of: "]") else { continue }
-            let tag = String(line[line.index(line.startIndex, offsetBy: 3)..<close])
-            guard let timeMs = Int64(tag.trimmingCharacters(in: .whitespaces)) else { continue }
+            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { continue }
+            let tag = String(line[line.index(after: line.startIndex)..<close]).trimmingCharacters(in: .whitespaces)
+            var start: Int64?
+            if tag.hasPrefix("t:") {
+                start = Int64(tag.dropFirst(2).trimmingCharacters(in: .whitespaces))
+            } else {
+                let parts = tag.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                start = parts.first.flatMap { Int64($0) }
+            }
+            guard let timeMs = start else { continue }
             let body = String(line[line.index(after: close)...])
-            let words = parseYRCWords(body)
-            let text = words.isEmpty ? stripYRCMarkup(body) : words.map { $0.text }.joined()
+            let words = parseYRCWords(body, lineStart: timeMs)
+            let text = words.map { $0.text }.joined()
             if !text.isEmpty {
                 lines.append(LyricLine(timeMs: timeMs, text: text, translation: nil, words: words))
             }
@@ -79,51 +86,62 @@ enum LyricParser {
         return lines.sorted { $0.timeMs < $1.timeMs }
     }
 
-    /// Extracts `(字,offset,duration)` word-level timings from a YRC line body.
-    private static func parseYRCWords(_ body: String) -> [LyricWord] {
+    /// `(absoluteStartMs,durationMs,flag)` markers in Netease YRC are immediately followed
+    /// by the word text; legacy `(字,relativeOffset,duration)` markers contain the text.
+    private static func parseYRCWords(_ body: String, lineStart: Int64) -> [LyricWord] {
         var words: [LyricWord] = []
         var i = body.startIndex
+        var looseText = ""
+        let markerPattern = #"\(\s*\d+\s*,\s*\d+\s*,\s*-?\d+\s*\)"#
+
         while i < body.endIndex {
-            if body[i] == "(", let close = body[i...].firstIndex(of: ")") {
-                let content = String(body[body.index(after: i)..<close])
-                let parts = content.split(separator: ",")
-                if let character = parts.first, !character.isEmpty {
-                    let offset = parts.count > 1 ? Int64(parts[1]) ?? 0 : 0
-                    let duration = parts.count > 2 ? Int64(parts[2]) ?? 0 : 0
-                    words.append(LyricWord(text: String(character), offsetMs: offset, durationMs: duration))
-                }
-                i = body.index(after: close)
-            } else {
-                let character = String(body[i])
-                if !character.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    words.append(LyricWord(text: character, offsetMs: 0, durationMs: 0))
-                }
+            guard body[i] == "(", let close = body[i...].firstIndex(of: ")") else {
+                let ch = String(body[i])
+                if !ch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { looseText += ch }
                 i = body.index(after: i)
+                continue
             }
+            let content = String(body[body.index(after: i)..<close])
+            let parts = content.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            let trimmed = parts.map { $0.trimmingCharacters(in: .whitespaces) }
+
+            if trimmed.count >= 3, let absolute = Int64(trimmed[0]), let duration = Int64(trimmed[1]) {
+                // Netease YRC: text lives AFTER the marker, up to the next marker.
+                let textStart = body.index(after: close)
+                let next: String.Index
+                if let range = body.range(of: markerPattern, options: .regularExpression,
+                                          range: textStart..<body.endIndex) {
+                    next = range.lowerBound
+                } else {
+                    next = body.endIndex
+                }
+                let text = String(body[textStart..<next])
+                if !text.isEmpty {
+                    words.append(LyricWord(text: text,
+                                           offsetMs: max(0, absolute - lineStart),
+                                           durationMs: max(0, duration)))
+                }
+                i = next
+                continue
+            }
+
+            if let character = trimmed.first, !character.isEmpty {
+                // Legacy marker: (字,relativeOffset,duration).
+                let offset = trimmed.count > 1 ? Int64(trimmed[1]) ?? 0 : 0
+                let duration = trimmed.count > 2 ? Int64(trimmed[2]) ?? 0 : 0
+                words.append(LyricWord(text: character, offsetMs: max(0, offset), durationMs: max(0, duration)))
+                i = body.index(after: close)
+                continue
+            }
+
+            i = body.index(after: close)
+        }
+
+        // Any plain text outside word markers (e.g. credits) is still shown.
+        if !looseText.isEmpty {
+            words.insert(LyricWord(text: looseText, offsetMs: 0, durationMs: 0), at: 0)
         }
         return words
-    }
-
-    private static func stripYRCMarkup(_ body: String) -> String {
-        var result = ""
-        var i = body.startIndex
-        while i < body.endIndex {
-            let ch = body[i]
-            if ch == "(" {
-                // find matching ')'
-                if let close = body[i...].firstIndex(of: ")") {
-                    let content = String(body[body.index(after: i)..<close])
-                    // word format: 字,offset,duration  -> take first component
-                    let word = content.split(separator: ",").first.map(String.init) ?? ""
-                    result += word
-                    i = body.index(after: close)
-                    continue
-                }
-            }
-            result.append(ch)
-            i = body.index(after: i)
-        }
-        return result
     }
 
     // MARK: - Time tag

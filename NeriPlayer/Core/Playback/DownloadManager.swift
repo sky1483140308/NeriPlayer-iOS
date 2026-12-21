@@ -7,11 +7,12 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var isDownloading = false
     @Published private(set) var downloadingKey: String?
 
-    private var task: URLSessionDownloadTask?
+    /// Incremented by `cancel()` so an in-flight download started before the cancel
+    /// is discarded when it finishes instead of being added to the library.
+    private var generation = 0
 
     func cancel() {
-        task?.cancel()
-        task = nil
+        generation += 1
         isDownloading = false
         downloadingKey = nil
     }
@@ -36,22 +37,25 @@ final class DownloadManager: ObservableObject {
             request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
         }
 
+        let myGeneration = generation
         isDownloading = true
         downloadingKey = track.stableKey
         defer {
             isDownloading = false
             downloadingKey = nil
-            task = nil
         }
 
         let (tempURL, response) = try await URLSession.shared.download(for: request)
+        guard myGeneration == generation else { throw DownloadError.cancelled }
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
         guard status == 200 || status == 206 else {
             throw DownloadError.http(status)
         }
         let mime = http?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-        guard mime.isEmpty || mime.contains("audio") || mime.contains("octet-stream") || mime.contains("mpegurl") else {
+        // `mpegurl` is an HLS playlist, not an audio file. Saving it with an m4a
+        // extension would produce a file that can never be played offline.
+        guard mime.isEmpty || mime.contains("audio") || mime.contains("octet-stream") else {
             throw DownloadError.notAudio
         }
         let attributes = try? FileManager.default.attributesOfItem(atPath: tempURL.path)
@@ -67,7 +71,7 @@ final class DownloadManager: ObservableObject {
         return DownloadEntry(track: track, fileName: safeName, size: size, downloadedAt: Date())
     }
 
-    private static func fileExtension(for url: URL, mime: String) -> String {
+    static func fileExtension(for url: URL, mime: String) -> String {
         let raw = (url.pathExtension as NSString).lowercased
         if ["m4a", "mp3", "aac", "mp4", "flac", "ogg", "wav"].contains(raw) { return raw }
         if mime.contains("flac") { return "flac" }
@@ -75,7 +79,7 @@ final class DownloadManager: ObservableObject {
         return "m4a"
     }
 
-    private static func safeFileName(_ raw: String) -> String {
+    static func safeFileName(_ raw: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
         let mapped = String(raw.map { c -> Character in
             guard let scalar = c.unicodeScalars.first, allowed.contains(scalar) else { return "_" }
@@ -90,6 +94,7 @@ enum DownloadError: LocalizedError {
     case http(Int)
     case notAudio
     case empty
+    case cancelled
 
     var errorDescription: String? {
         switch self {
@@ -97,6 +102,7 @@ enum DownloadError: LocalizedError {
         case .http(let code): return "下载失败：服务器回应 HTTP \(code)"
         case .notAudio: return "下载失败：服务器回传的不是音频内容"
         case .empty: return "下载失败：取得的档案是空的"
+        case .cancelled: return "下载已取消"
         }
     }
 }

@@ -84,6 +84,11 @@ struct LibraryView: View {
                     await loadCloud()
                 }
             }
+            .onChange(of: app.netease.isLoggedIn) { loggedIn in
+                if loggedIn && tab == 5 && !cloudLoaded {
+                    Task { await loadCloud() }
+                }
+            }
         }
     }
 
@@ -103,7 +108,7 @@ struct LibraryView: View {
                     }
                 }
                 .onDelete { indexSet in
-                    app.queue.remove(atOffsets: indexSet)
+                    app.removeQueueItems(at: indexSet)
                 }
             }
             Section("本地音乐（\(app.local.tracks.count)）") {

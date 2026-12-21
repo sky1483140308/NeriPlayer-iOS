@@ -6,7 +6,36 @@ on:
     branches: [ main ]
 
 jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Select an available iPhone simulator
+        id: sim
+        run: |
+          NAME=$(xcrun simctl list devices available | grep 'iPhone' | head -1 | sed -E 's/^[[:space:]]*([^()]+).*/\1/' | sed -E 's/[[:space:]]+$//')
+          echo "Selected simulator: $NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: |
+          xcodebuild test \
+            -project NeriPlayer.xcodeproj \
+            -scheme NeriPlayer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
+            -only-testing:NeriPlayerTests
+
   build:
+    needs: test
     runs-on: macos-latest
     steps:
       - name: Checkout

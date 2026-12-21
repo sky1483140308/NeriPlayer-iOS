@@ -26,15 +26,6 @@ struct CommentsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if !app.netease.isLoggedIn {
-                    VStack(spacing: 10) {
-                        Image(systemName: "person.crop.circle.badge.questionmark")
-                            .font(.system(size: 36)).foregroundStyle(.tertiary)
-                        Text("请先登录网易云账号").font(.subheadline)
-                        Text("登录后即可查看与同步歌曲评论。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if comments.isEmpty && loading {
                     ProgressView("載入評論中…")
                 } else if let error, comments.isEmpty {
@@ -81,7 +72,7 @@ struct CommentsView: View {
                 }
             }
             .task {
-                if supported && app.netease.isLoggedIn && comments.isEmpty {
+                if supported && comments.isEmpty {
                     await load(page: 1)
                 }
             }

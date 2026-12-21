@@ -39,7 +39,10 @@ final class SleepTimer: ObservableObject {
             let end = Date().addingTimeInterval(Double(minutes * 60))
             endDate = end
             remainingSeconds = minutes * 60
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            // Use an unregistered timer and add it to the main run loop exactly once.
+            // `scheduledTimer` + `RunLoop.add(forMode: .common)` would register the same
+            // timer twice and make the countdown tick at double speed.
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
                     guard let end = self.endDate else { self.cancel(); return }
@@ -51,7 +54,8 @@ final class SleepTimer: ObservableObject {
                     }
                 }
             }
-            RunLoop.main.add(timer!, forMode: .common)
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
         }
     }
 

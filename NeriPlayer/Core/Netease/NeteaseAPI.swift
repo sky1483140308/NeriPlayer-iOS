@@ -836,6 +836,19 @@ final class NeteaseAPI: ObservableObject {
         return result.0
     }
 
+    /// Many Netease endpoints answer HTTP 200 with a non-200 JSON `code` (301 = login
+    /// required, 400 = bad parameter). Without this check the caller would silently
+    /// treat a failed subscribe / cloud request as success.
+    private func apiGetChecked(_ path: String, query: [String: String]) async throws -> [String: Any] {
+        let json = try await apiGet(path, query: query)
+        let code = intValue(json["code"]) ?? 0
+        guard code == 200 else {
+            let message = json["message"] as? String ?? json["msg"] as? String
+            throw NeteaseError.apiError(code, message)
+        }
+        return json
+    }
+
     // MARK: - weapi transport（保留给验证码登录）
     private func percentEncode(_ s: String) -> String {
         var allowed = CharacterSet.alphanumerics
@@ -901,9 +914,10 @@ final class NeteaseAPI: ObservableObject {
 
     /// Netease song comments (`/api/v1/resource/comments/R_SO_4_<id>`).
     func comments(songId: String, page: Int = 1, limit: Int = 20) async throws -> (items: [NeteaseComment], total: Int) {
-        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
-        let json = try await apiGet("/api/v1/resource/comments/R_SO_4_\(songId)",
-                                    query: ["limit": "\(limit)", "offset": "\(max(0, (page - 1) * limit))"])
+        // Comments are publicly readable; a cookie is optional. Guest access was
+        // verified against the live endpoint.
+        let json = try await apiGetChecked("/api/v1/resource/comments/R_SO_4_\(songId)",
+                                           query: ["limit": "\(limit)", "offset": "\(max(0, (page - 1) * limit))"])
         let total = intValue(json["total"]) ?? 0
         let raw = json["comments"] as? [[String: Any]] ?? []
         let items = raw.compactMap { dict -> NeteaseComment? in
@@ -924,8 +938,8 @@ final class NeteaseAPI: ObservableObject {
     /// Songs uploaded to the user's Netease cloud drive.
     func cloudSongs(offset: Int = 0, limit: Int = 30) async throws -> [NeteaseCloudSong] {
         guard isLoggedIn else { throw NeteaseError.notLoggedIn }
-        let json = try await apiGet("/api/v1/cloud/get",
-                                    query: ["offset": "\(max(0, offset))", "limit": "\(limit)"])
+        let json = try await apiGetChecked("/api/v1/cloud/get",
+                                           query: ["offset": "\(max(0, offset))", "limit": "\(limit)"])
         let data = (json["data"] as? [[String: Any]]) ?? []
         return data.compactMap { entry in
             let song = (entry["song"] as? [String: Any]) ?? entry
@@ -945,8 +959,8 @@ final class NeteaseAPI: ObservableObject {
     /// Follow / unfollow an online playlist.
     func setPlaylistFavorite(id: Int64, follow: Bool) async throws {
         guard isLoggedIn else { throw NeteaseError.notLoggedIn }
-        _ = try await apiGet("/api/playlist/subscribe",
-                             query: ["id": "\(id)", "t": follow ? "1" : "2"])
+        _ = try await apiGetChecked("/api/playlist/subscribe",
+                                    query: ["id": "\(id)", "t": follow ? "1" : "2"])
     }
 }
 

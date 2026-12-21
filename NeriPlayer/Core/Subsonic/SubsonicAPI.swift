@@ -131,13 +131,22 @@ struct SubsonicSong: Identifiable, Hashable, Sendable {
     let isDir: Bool
 
     init?(dict: [String: Any]) {
-        guard let rawID = dict["id"],
-              let isDir = dict["isDir"] as? Bool, !isDir else { return nil }
+        guard let rawID = dict["id"] else { return nil }
+        // Some Subsonic-compatible servers omit `isDir` for songs. Only an explicit
+        // directory flag should cause the entry to be dropped.
+        if let rawDir = dict["isDir"] as? Bool, rawDir { return nil }
+        if let rawDir = dict["isDir"] as? NSNumber, rawDir.boolValue { return nil }
         id = String(describing: rawID)
         title = dict["title"] as? String ?? dict["name"] as? String ?? "未知歌曲"
         artist = dict["artist"] as? String ?? "未知歌手"
         album = dict["album"] as? String
-        durationSeconds = (dict["duration"] as? NSNumber)?.intValue
+        if let number = dict["duration"] as? NSNumber {
+            durationSeconds = number.intValue
+        } else if let text = dict["duration"] as? String {
+            durationSeconds = Int(text)
+        } else {
+            durationSeconds = nil
+        }
         coverId = dict["coverArt"] as? String
         self.isDir = false
     }

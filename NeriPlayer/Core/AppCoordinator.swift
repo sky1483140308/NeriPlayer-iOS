@@ -101,8 +101,11 @@ final class AppCoordinator: ObservableObject {
         if UserDefaults.standard.object(forKey: "netease_auto_local_source") != nil {
             autoLocalSourceEnabled = UserDefaults.standard.bool(forKey: "netease_auto_local_source")
         }
-        if let rate = UserDefaults.standard.object(forKey: "playback_rate_v1") as? Float {
-            playbackRate = rate
+        // `object(forKey:) as? Float` frequently returns nil for a stored NSNumber;
+        // use the typed accessor with an existence check instead.
+        if UserDefaults.standard.object(forKey: "playback_rate_v1") != nil {
+            let saved = UserDefaults.standard.float(forKey: "playback_rate_v1")
+            if saved >= 0.5 && saved <= 2.0 { playbackRate = saved }
         }
         engine.setRate(playbackRate)
         // 把子对象的变更转发给 AppCoordinator，保证观察 app 的视图能随一起听/账号状态刷新
@@ -1236,6 +1239,26 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    /// 删除队列项时同步修正 currentIndex，避免越界或指向错误歌曲。
+    func removeQueueItems(at offsets: IndexSet) {
+        guard !offsets.isEmpty else { return }
+        let removedBeforeCurrent = offsets.filter { $0 <= currentIndex }.count
+        let currentWasRemoved = offsets.contains(currentIndex)
+        queue.remove(atOffsets: offsets)
+        if queue.isEmpty {
+            currentIndex = 0
+            engine.pause()
+            isPlaying = false
+            currentTrack = nil
+            return
+        }
+        currentIndex = max(0, min(currentIndex - removedBeforeCurrent, queue.count - 1))
+        if currentWasRemoved {
+            engine.pause()
+            isPlaying = false
+        }
+    }
+
     func setPlaybackRate(_ rate: Float) {
         if ltw.isInRoom {
             statusMessage = "一起听房间内倍速固定 1，避免与成员不同步；离开房间后可调整"
@@ -1286,6 +1309,10 @@ final class AppCoordinator: ObservableObject {
             return
         }
         let audioURL: String
+        if activeAudioNotice?.contains("试听") == true {
+            statusMessage = "仅有试听片段，无法下载完整歌曲"
+            return
+        }
         if let stream = track.streamUrl, !stream.isEmpty {
             audioURL = stream
         } else {

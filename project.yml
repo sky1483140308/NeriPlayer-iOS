@@ -6,7 +6,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.4.0"
+    MARKETING_VERSION: "0.4.1"
     CURRENT_PROJECT_VERSION: 1
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
@@ -41,11 +41,23 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
+  NeriPlayerTests:
+    type: unit-test-bundle
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: NeriPlayer
+
 schemes:
   NeriPlayer:
     build:
       targets:
         NeriPlayer: all
+        NeriPlayerTests: test
+    test:
+      targets:
+        - NeriPlayerTests
     archive:
       archiveAction:
         configuration: Release

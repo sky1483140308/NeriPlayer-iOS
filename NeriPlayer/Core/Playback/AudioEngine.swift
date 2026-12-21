@@ -283,7 +283,10 @@ final class AudioEngine: ObservableObject {
     func setRate(_ rate: Float) {
         let clamped = min(2.0, max(0.5, rate))
         playbackRate = clamped
-        player?.rate = clamped
+        // Setting AVPlayer.rate to a positive value resumes playback. Only apply it
+        // while the player is intentionally playing, otherwise changing speed in the
+        // sheet would unexpectedly start the song.
+        if isPlaying { player?.rate = clamped }
     }
 
     func pause() {

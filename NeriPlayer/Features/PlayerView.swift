@@ -626,8 +626,7 @@ struct PlayerView: View {
             ("播完本首停止", "music.note", .endOfTrack),
             ("15 分钟后淡出并暂停", "timer", .minutes(15)),
             ("30 分钟后淡出并暂停", "timer", .minutes(30)),
-            ("60 分钟后淡出并暂停", "timer", .minutes(60)),
-            ("播完本首后只暂停本机（一起听不受影响）", "person.2", .endOfTrack)
+            ("60 分钟后淡出并暂停", "timer", .minutes(60))
         ]
     }
 

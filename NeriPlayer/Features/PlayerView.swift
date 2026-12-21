@@ -184,6 +184,22 @@ struct PlayerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("喜欢")
 
+            // 评论入口（对齐安卓 NowPlayingCoverTopActions：喜欢 / 评论 / 更多 三个一级按钮，
+            // 仅当前曲目有评论来源时显示；安卓 resolveCommentSource 对网易云 / B 站曲目返回来源，
+            // iOS 目前实现网易云评论，故仅网易云曲目显示）。
+            if track?.channelId == SourceRegistry.neteaseId {
+                Button {
+                    showComments = true
+                } label: {
+                    Image(systemName: "bubble.left")
+                        .font(.system(size: 19, weight: .semibold))
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("评论")
+            }
+
             Button { showMore = true } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 19, weight: .bold))
@@ -546,9 +562,6 @@ struct PlayerView: View {
                     }
                 }
                 Section("歌曲") {
-                    Button { showComments = true } label: {
-                        Label("评论", systemImage: "bubble.left.and.bubble.right")
-                    }
                     Button { showAddToPlaylist = true } label: {
                         Label("加入歌单", systemImage: "music.note.list")
                     }

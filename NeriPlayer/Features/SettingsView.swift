@@ -276,10 +276,12 @@ struct SettingsView: View {
 
                 // MARK: 关于
                 Section("关于") {
-                    Text("音理 iOS · 0.5.0").foregroundStyle(.secondary)
+                    Text("音理 iOS · 0.6.0").foregroundStyle(.secondary)
                     Text("手势：播放页下滑收起、封面双击播放/暂停；迷你播放栏左右滑切歌、上滑展开；弹窗/登录页左边缘右滑关闭；播放队列等面板支持下滑关闭。")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("0.4.1 向安卓看齐：媒体库分区（本地 / 喜欢 / 歌单 / 下载 / 统计 / 云盘）、本地歌单与收藏、离线下载、播放统计、网易云评论、睡眠定时、倍速、逐字歌词、AirPlay 输出、通话降音量。")
+                    Text("0.6.0 严格对标安卓源码：播放页顶栏一级评论按钮（喜欢 / 评论 / 更多，对齐 NowPlayingCoverTopActions）；媒体库一级标签对齐安卓（本地 / 收藏 / 网易云 / 下载 / 统计 / 自建），本地含系统歌单「我喜欢的音乐」与自建歌单；网易云页展示账号「我的收藏」——歌单（我喜欢的音乐 + 创建 + 收藏）、专辑（EAPI 收藏专辑）、搜索过滤与云盘入口，对齐 LibraryScreenNeteaseContent。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("0.5.0 新增：锁屏 / 控制中心播放信息（MPNowPlayingInfoCenter / MPRemoteCommandCenter）、爱心同步网易云「我喜欢的音乐」（/weapi/radio/like）、Spotify PKCE OAuth 与点赞/歌单同步。")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("iOS 系统限制无法实现：USB DAC 独占 / bit-perfect、悬浮窗歌词 / 状态栏歌词、CarPlay、卡拉 OK 人声分离。Spotify / DLNA / GitHub-WebDAV 同步需要外部凭证或局域网权限，暂未提供。")
                         .font(.caption).foregroundStyle(.secondary)

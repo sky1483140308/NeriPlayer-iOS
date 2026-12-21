@@ -1325,27 +1325,57 @@ final class AppCoordinator: ObservableObject {
         return added
     }
 
-    /// 拉取网易云「我喜欢的音乐」与收藏歌单（对齐安卓 NeteasePlaylistCacheRepository + reconcile）。
+    /// 拉取网易云「我的收藏」（对齐安卓 LibraryViewModel / NeteaseClient）：
+    /// - 歌单：`/weapi/user/playlist`（我喜欢的音乐 + 创建的歌单 + 收藏的歌单）
+    /// - 专辑：EAPI `/eapi/mine/rn/resource/list`（收藏的专辑）
+    /// - 我喜欢的音乐：`/weapi/song/like/get`（并把云端喜欢补全到本地「我喜欢的音乐」）
+    /// 三项互相独立，任一项失败不影响其余项展示。
     @Published var remotePlaylists: [RemotePlaylist] = []
+    @Published var remoteAlbums: [RemoteAlbum] = []
     @Published var remoteLikedIDs: Set<String> = []
     @Published var neteaseLibrarySyncedAt: Date?
+    private var neteaseRefreshGeneration = 0
     func refreshNeteaseLibrary() async {
+        neteaseRefreshGeneration += 1
+        let generation = neteaseRefreshGeneration
         guard netease.isLoggedIn else {
             remotePlaylists = []
+            remoteAlbums = []
             remoteLikedIDs = []
             return
         }
+        var failures: [String] = []
         do {
-            async let playlists = netease.userPlaylists()
-            async let liked = netease.likedSongIds()
-            let (list, ids) = try await (playlists, liked)
-            remotePlaylists = list
+            let lists = try await netease.userPlaylists(limit: 1000)
+            guard generation == neteaseRefreshGeneration else { return }
+            remotePlaylists = lists
+        } catch {
+            guard generation == neteaseRefreshGeneration else { return }
+            failures.append("歌单：\(error.localizedDescription)")
+        }
+        do {
+            let albums = try await netease.userAlbums()
+            guard generation == neteaseRefreshGeneration else { return }
+            remoteAlbums = albums
+        } catch {
+            guard generation == neteaseRefreshGeneration else { return }
+            failures.append("收藏专辑：\(error.localizedDescription)")
+        }
+        do {
+            let ids = try await netease.likedSongIds()
+            guard generation == neteaseRefreshGeneration else { return }
             remoteLikedIDs = Set(ids)
-            neteaseLibrarySyncedAt = Date()
-            // 对齐安卓 reconcile：把云端喜欢的歌曲补全到本地「我喜欢」歌单。
+            // 对齐安卓 reconcile：把云端喜欢的歌曲补全到本地「我喜欢的音乐」歌单。
             await reconcileLikedWithLocal(ids)
         } catch {
-            statusMessage = "同步网易云歌单失败：\(error.localizedDescription)"
+            guard generation == neteaseRefreshGeneration else { return }
+            failures.append("我喜欢的音乐：\(error.localizedDescription)")
+        }
+        guard generation == neteaseRefreshGeneration else { return }
+        if failures.isEmpty {
+            neteaseLibrarySyncedAt = Date()
+        } else {
+            statusMessage = "同步网易云我的收藏部分失败：" + failures.joined(separator: "；")
         }
     }
 

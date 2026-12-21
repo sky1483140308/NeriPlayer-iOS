@@ -2,7 +2,7 @@
 
 一个精简的 iOS 版「音理音理（NeriPlayer）」，核心是 **和安卓/桌面端互通的「一起听」**，并补齐网易云的完整使用体验（对齐原项目 README 的功能设计）。
 
-这是一份**未签名源码工程**，需自行编译、签名、侧载。当前为 0.5.0，GitHub Actions 云端编译。已生成原生 AppIcon（红橙渐变 + 音符声波）。
+这是一份**未签名源码工程**，需自行编译、签名、侧载。当前为 0.6.0，GitHub Actions 云端编译。已生成原生 AppIcon（红橙渐变 + 音符声波）。
 
 ## 功能（对齐原项目平台现状）
 
@@ -39,11 +39,19 @@
 - 本地音乐播放（从「文件」App 导入）
 - 10 段均衡器界面
 
+**0.6.0 严格对标安卓源码（修正 0.5.0 误读）：**
+- 评论：对齐安卓 `NowPlayingCoverTopActions`，播放页顶栏为「喜欢 / 评论 / 更多」三个一级按钮，评论按钮（仅网易云曲目有评论来源时显示）点击弹出评论面板；媒体库不再设「评论」分区（安卓评论从来不是媒体库标签）。
+- 媒体库一级标签对齐安卓 `LibraryScreen`：本地 / 收藏 / 网易云 / 下载 / 统计 / 自建（可横滑的胶囊标签，对齐 `LibraryMainTabs`）。
+  - 本地（`LibraryTab.LOCAL` / `LocalPlaylistList`）：系统歌单「我喜欢的音乐」+ 自建歌单 + 本地导入音乐。
+  - 收藏（`LibraryTab.FAVORITE`）：收藏的歌单（取消收藏同步网易云 `/api/playlist/subscribe`）。
+  - 网易云（`LibraryTab.NETEASE` / `LibraryScreenNeteaseContent`）：账号「我的收藏」——歌单 / 专辑二级分类、搜索（名称 / ID / 播放数 / 曲目数 / 封面，对齐 `NeteaseLibrarySearch.kt`）、云盘入口行、歌单行「播放数 · 曲目数首」（`formatPlayCount`）、歌单详情与专辑详情播放。
+- 网易云接口：`/weapi/user/playlist`（`uid/offset/limit/includeVideo=true`，补 `playCount`/`subscribed`、封面 http→https）、`/weapi/song/like/get`、WEAPI 请求带 `csrf_token` 查询参数；新增 EAPI（AES-ECB + 固定 key `e82ckenh8dichen8`）调用 `/eapi/mine/rn/resource/list` 拉取收藏专辑（解析 `data.mainCollectInfo.mineAllTabDto.dataList`），`/weapi/v1/album/<id>` 拉取专辑歌曲；「我的收藏」三项各自独立容错，一项失败不影响其余展示。
+- 首页启动校验登录后自动预拉「我的收藏」，进入网易云标签页/下拉刷新/登录成功/点爱心后都会同步。
+
 **0.5.0 严格按安卓源码对齐：**
 - 锁屏 / 控制中心：写入 MPNowPlayingInfoCenter（标题 / 歌手 / 专辑 / 封面 / 时长 / 进度 / 速率 / 队列序号），注册 MPRemoteCommandCenter（播放暂停 / 上下曲 / 拖动进度 / 喜欢），对应安卓 MediaSession metadata + playbackState + 常驻通知。
 - 爱心：网易云登录曲目按安卓 `buildSongLikeParams` 调 `/weapi/radio/like`（alg=itembased, trackId, like, time=3），同步到账号「我喜欢的音乐」并本地双写；支持同步到 Spotify 已按赞歌曲。
-- 歌单：按 `/weapi/user/playlist` + `/weapi/song/like/get` 拉取网易云收藏歌单与「我喜欢」，按 `specialType==5 && creator.userId==uid` 识别liked歌单，按 `/api/v6/playlist/detail?s=8` 展开曲目；媒体库「歌单」分区直接展示与播放。
-- 评论：媒体库新增「评论」一级分区（播放页 sheet 保留）。
+- 歌单：按 `/weapi/user/playlist` + `/weapi/song/like/get` 拉取网易云收藏歌单与「我喜欢」，按 `specialType==5 && creator.userId==uid` 识别liked歌单，按 `/api/v6/playlist/detail?s=8` 展开曲目。
 - Spotify：Client ID + PKCE OAuth（ASWebAuthenticationSession，回调 `neriplayer://spotify-callback`）、搜索 / 我的歌单 / 收藏歌曲、爱心与歌单收藏同步、Web API 播放控制（需 Premium）。
 
 **0.4.1 向安卓看齐：**

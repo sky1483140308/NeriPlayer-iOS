@@ -180,3 +180,82 @@ final class DownloadManagerTests: XCTestCase {
         XCTAssertTrue(name.contains("周杰伦"))
     }
 }
+
+/// 媒体库「网易云」页（对齐安卓 NeteaseLibrarySearch.kt / LibraryViewModel.toNeteaseLibraryPlaylist）的纯函数测试。
+final class NeteaseLibraryTests: XCTestCase {
+    private func playlistDict(id: Any, name: String, cover: String = "http://p1.music.126.net/a.jpg",
+                              playCount: Any = NSNumber(value: 3606), trackCount: Any = NSNumber(value: 1291),
+                              specialType: Int = 5, subscribed: Bool = false, creatorID: Int64 = 42) -> [String: Any] {
+        [
+            "id": id, "name": name, "coverImgUrl": cover,
+            "playCount": playCount, "trackCount": trackCount,
+            "specialType": NSNumber(value: specialType), "subscribed": subscribed,
+            "creator": ["userId": NSNumber(value: creatorID)]
+        ]
+    }
+
+    func testFormatPlayCountMatchesAndroid() {
+        XCTAssertEqual(formatPlayCount(0), "0")
+        XCTAssertEqual(formatPlayCount(3606), "3606")
+        XCTAssertEqual(formatPlayCount(9999), "9999")
+        XCTAssertEqual(formatPlayCount(10_000), "1.0万")
+        XCTAssertEqual(formatPlayCount(123_456), "12.3万")
+        XCTAssertEqual(formatPlayCount(100_000_000), "1.0亿")
+    }
+
+    func testRemotePlaylistParsing() throws {
+        let liked = try XCTUnwrap(RemotePlaylist(
+            dict: playlistDict(id: NSNumber(value: 123456), name: "三更爱听歌喜欢的音乐"),
+            currentUID: 42))
+        XCTAssertEqual(liked.id, 123456)
+        XCTAssertEqual(liked.coverUrl, "https://p1.music.126.net/a.jpg") // 对齐安卓 http -> https
+        XCTAssertEqual(liked.playCount, 3606)
+        XCTAssertEqual(liked.trackCount, 1291)
+        XCTAssertTrue(liked.isLiked)
+        XCTAssertTrue(liked.isCreated(by: 42))
+
+        // 收藏的他人歌单：subscribed=true 且 creator 不是自己
+        let collected = try XCTUnwrap(RemotePlaylist(
+            dict: playlistDict(id: "2233", name: "导入", specialType: 0, subscribed: true, creatorID: 7),
+            currentUID: 42))
+        XCTAssertEqual(collected.id, 2233)
+        XCTAssertFalse(collected.isLiked)
+        XCTAssertFalse(collected.isCreated(by: 42))
+
+        XCTAssertNil(RemotePlaylist(dict: ["id": 0], currentUID: 1))
+    }
+
+    func testFilterNeteasePlaylistsMatchesAndroidFields() throws {
+        let liked = try XCTUnwrap(RemotePlaylist(
+            dict: playlistDict(id: NSNumber(value: 123456), name: "三更爱听歌喜欢的音乐"),
+            currentUID: 42))
+        let imported = try XCTUnwrap(RemotePlaylist(
+            dict: playlistDict(id: NSNumber(value: 999), name: "导入", cover: "http://p2.music.126.net/bbb.jpg",
+                               playCount: NSNumber(value: 8), trackCount: NSNumber(value: 736),
+                               specialType: 0, subscribed: true, creatorID: 42),
+            currentUID: 42))
+        let all = [liked, imported]
+
+        XCTAssertEqual(filterNeteasePlaylists(all, query: "   ").count, 2)
+        XCTAssertEqual(filterNeteasePlaylists(all, query: "三更").map(\.id), [123456])
+        XCTAssertEqual(filterNeteasePlaylists(all, query: "3606").map(\.id), [123456])
+        XCTAssertEqual(filterNeteasePlaylists(all, query: "1291").map(\.id), [123456])
+        XCTAssertEqual(filterNeteasePlaylists(all, query: "736").map(\.id), [999])
+        XCTAssertEqual(filterNeteasePlaylists(all, query: "999").map(\.id), [999])
+        XCTAssertEqual(filterNeteasePlaylists(all, query: "bbb").map(\.id), [999])
+        XCTAssertTrue(filterNeteasePlaylists(all, query: "不存在").isEmpty)
+    }
+
+    func testFilterNeteaseAlbumsMatchesAndroidFields() {
+        let albums = [
+            RemoteAlbum(id: 7, name: "神的游戏", coverUrl: "https://p1.music.126.net/album.jpg", size: 11),
+            RemoteAlbum(id: 8, name: "城市", coverUrl: nil, size: 12)
+        ]
+        XCTAssertEqual(filterNeteaseAlbums(albums, query: "").count, 2)
+        XCTAssertEqual(filterNeteaseAlbums(albums, query: "神").map(\.id), [7])
+        XCTAssertEqual(filterNeteaseAlbums(albums, query: "album").map(\.id), [7])
+        XCTAssertEqual(filterNeteaseAlbums(albums, query: "12").map(\.id), [8])
+        XCTAssertEqual(filterNeteaseAlbums(albums, query: "8").map(\.id), [8])
+        XCTAssertTrue(filterNeteaseAlbums(albums, query: "不存在").isEmpty)
+    }
+}

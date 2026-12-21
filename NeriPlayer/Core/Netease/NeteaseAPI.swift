@@ -2,27 +2,45 @@ import Foundation
 import CommonCrypto
 import Security
 
-// MARK: - 远端歌单（对齐安卓 NeteaseRemotePlaylist / NeteasePlaylistDetail）
+// MARK: - 远端歌单 / 专辑（对齐安卓 PlaylistSummary / AlbumSummary / NeteaseRemotePlaylist）
 struct RemotePlaylist: Identifiable, Hashable, Sendable {
     let id: Int64
     let name: String
     let coverUrl: String?
+    let playCount: Int64
     let trackCount: Int
     let creatorID: Int64
     let specialType: Int
+    let subscribed: Bool
     var isLiked: Bool { specialType == 5 }
 
     init?(dict: [String: Any], currentUID: Int64) {
-        guard let id = (dict["id"] as? NSNumber)?.int64Value ?? Int64(dict["id"] as? String ?? ""),
-              id > 0 else { return nil }
+        let rawID = (dict["id"] as? NSNumber)?.int64Value ?? Int64(dict["id"] as? String ?? "")
+        guard let id = rawID, id > 0 else { return nil }
         self.id = id
         name = dict["name"] as? String ?? "未命名歌单"
-        coverUrl = dict["coverImgUrl"] as? String
+        // 安卓 `toNeteaseLibraryPlaylist`：封面统一 http -> https
+        coverUrl = (dict["coverImgUrl"] as? String)?
+            .replacingOccurrences(of: "http://", with: "https://")
+        playCount = (dict["playCount"] as? NSNumber)?.int64Value
+            ?? Int64(dict["playCount"] as? String ?? "") ?? 0
         trackCount = (dict["trackCount"] as? NSNumber)?.intValue ?? 0
         let creator = dict["creator"] as? [String: Any]
         creatorID = (creator?["userId"] as? NSNumber)?.int64Value ?? currentUID
         specialType = (dict["specialType"] as? NSNumber)?.intValue ?? 0
+        subscribed = (dict["subscribed"] as? Bool) ?? false
     }
+
+    /// 安卓 `getUserCreatedPlaylists` 的判定：creatorId == uid || !subscribed
+    func isCreated(by uid: Int64) -> Bool { creatorID == uid || !subscribed }
+}
+
+/// 收藏专辑（对齐安卓 AlbumSummary / parseNeteaseLibraryAlbums）。
+struct RemoteAlbum: Identifiable, Hashable, Sendable {
+    let id: Int64
+    let name: String
+    let coverUrl: String?
+    let size: Int
 }
 
 struct RemotePlaylistDetail: Identifiable, Hashable, Sendable {
@@ -96,6 +114,48 @@ private enum NeteaseCrypto {
     private static let modulus = "00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7"
     private static let pubKey = "010001"
     private static let alphabet = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+    static func md5Hex(_ text: String) -> String {
+        guard let data = text.data(using: .utf8) else { return "" }
+        var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
+        data.withUnsafeBytes { _ = CC_MD5($0.baseAddress, CC_LONG(data.count), &digest) }
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// EAPI：AES/ECB/PKCS7 + 固定 key `e82ckenh8dichen8`，输出大写 hex。
+    private static func aesECBHex(_ text: String, key: String) -> String? {
+        guard let keyData = key.data(using: .utf8),
+              let plain = text.data(using: .utf8) else { return nil }
+        let keyBytes = Array(keyData)
+        let plainBytes = Array(plain)
+        let cryptLength = plainBytes.count + kCCBlockSizeAES128
+        var cryptData = [UInt8](repeating: 0, count: cryptLength)
+        var numBytesEncrypted = 0
+        let status = CCCrypt(
+            CCOperation(kCCEncrypt),
+            CCAlgorithm(kCCAlgorithmAES),
+            CCOptions(kCCOptionECBMode | kCCOptionPKCS7Padding),
+            keyBytes, keyBytes.count,
+            nil,
+            plainBytes, plainBytes.count,
+            &cryptData, cryptLength,
+            &numBytesEncrypted
+        )
+        guard status == kCCSuccess else { return nil }
+        return Data(cryptData.prefix(numBytesEncrypted)).map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// 对齐安卓 `NeteaseCrypto.eApiEncrypt`：
+    /// message = "<apiPath>-36cd479b6b5-<json>-36cd479b6b5-<md5(nobody+apiPath+use+json+md5forencrypt)>"，
+    /// 其中 apiPath 把 URL 路径里的 `/eapi` 换成 `/api`。
+    static func eapiEncrypt(path: String, params: [String: Any]) -> String? {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: params, options: [.sortedKeys]),
+              let json = String(data: jsonData, encoding: .utf8) else { return nil }
+        let apiPath = path.replacingOccurrences(of: "/eapi", with: "/api")
+        let digest = md5Hex("nobody\(apiPath)use\(json)md5forencrypt")
+        let message = "\(apiPath)-36cd479b6b5-\(json)-36cd479b6b5-\(digest)"
+        return aesECBHex(message, key: "e82ckenh8dichen8")
+    }
 
     static func encrypt(_ params: [String: Any]) -> (params: String, encSecKey: String)? {
         guard let jsonData = try? JSONSerialization.data(withJSONObject: params),
@@ -888,8 +948,16 @@ final class NeteaseAPI: ObservableObject {
     }
 
     private func weapiRaw(path: String, params: [String: Any]) async throws -> ([String: Any], HTTPURLResponse?) {
+        try await weapiRaw(urlString: base + path, params: params)
+    }
+
+    /// 对齐安卓 `buildRequest`：WEAPI 请求 URL 统一附带 `csrf_token` 查询参数（值来自 Cookie 的 `__csrf`）。
+    private func weapiRaw(urlString: String, params: [String: Any]) async throws -> ([String: Any], HTTPURLResponse?) {
         guard let encrypted = NeteaseCrypto.encrypt(params) else { throw NeteaseError.badResponse }
-        guard let url = URL(string: base + path) else { throw NeteaseError.badResponse }
+        let separator = urlString.contains("?") ? "&" : "?"
+        guard let url = URL(string: urlString + separator + "csrf_token=" + percentEncode(csrfToken)) else {
+            throw NeteaseError.badResponse
+        }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "POST"
@@ -911,6 +979,31 @@ final class NeteaseAPI: ObservableObject {
         return (json, http)
     }
 
+    /// EAPI 请求（对齐安卓 `CryptoMode.EAPI`）：`params` 为 AES-ECB 大写 hex，表单提交。
+    private func eapiRaw(urlString: String, params: [String: Any]) async throws -> [String: Any] {
+        guard let parsed = URL(string: urlString),
+              let cipher = NeteaseCrypto.eapiEncrypt(path: parsed.path, params: params) else {
+            throw NeteaseError.badResponse
+        }
+        var request = URLRequest(url: parsed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(Self.mobileUA, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+        request.httpBody = "params=\(cipher)".data(using: .utf8)
+        if let cookie { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
+
+        let (data, response) = try await session.dataTask(for: request)
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        guard status == 200 else { throw NeteaseError.apiError(status, nil) }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NeteaseError.badResponse
+        }
+        return json
+    }
+
     // MARK: - 账号同步（对齐安卓 NeteaseClient.FavoriteSession / getUserPlaylists）
     /// 安卓 `buildSongLikeParams`：alg=itembased, trackId, like, time="3"，POST /weapi/radio/like（WEAPI 加密）。
     func setLiked(songId: String, liked: Bool) async throws {
@@ -928,23 +1021,24 @@ final class NeteaseAPI: ObservableObject {
         }
     }
 
+    /// 当前登录用户 ID：优先内存 / UserDefaults 缓存，否则向 `/api/w/nuser/account/get` 取（对齐安卓 getCurrentUserId）。
+    private func resolvedUID() async throws -> Int64 {
+        if let uid, uid > 0 { return uid }
+        let account = try await apiGetChecked("/api/w/nuser/account/get", query: [:])
+        let profile = (account["profile"] as? [String: Any]) ?? account
+        let id = int64Value(profile["userId"]) ?? int64Value(profile["uid"])
+            ?? int64Value((account["account"] as? [String: Any])?["id"])
+        guard let id, id > 0 else { throw NeteaseError.notLoggedIn }
+        uid = id
+        UserDefaults.standard.set(id, forKey: "netease_uid")
+        return id
+    }
+
     /// 安卓 `/weapi/song/like/get`：账号「我喜欢的音乐」全部歌曲 ID。
     func likedSongIds() async throws -> [String] {
         guard isLoggedIn else { throw NeteaseError.notLoggedIn }
-        guard let uid else {
-            // 未缓存 uid 时先从账号接口取（对齐安卓 getCurrentUserId）
-            let account = try await apiGetChecked("/api/w/nuser/account/get", query: [:])
-            let profile = (account["profile"] as? [String: Any]) ?? account
-            guard let id = int64Value(profile["userId"]) ?? int64Value(profile["uid"]), id > 0 else {
-                throw NeteaseError.notLoggedIn
-            }
-            return try await likedSongIds(uid: id)
-        }
-        return try await likedSongIds(uid: uid)
-    }
-
-    private func likedSongIds(uid: Int64) async throws -> [String] {
-        let (json, _) = try await weapiRaw(path: "/weapi/song/like/get", params: ["uid": "\(uid)"])
+        let targetUID = try await resolvedUID()
+        let (json, _) = try await weapiRaw(path: "/weapi/song/like/get", params: ["uid": "\(targetUID)"])
         let code = intValue(json["code"]) ?? -1
         guard code == 200, let ids = json["ids"] as? [Any] else {
             throw NeteaseError.apiError(code, message(json))
@@ -956,16 +1050,7 @@ final class NeteaseAPI: ObservableObject {
     func userPlaylists(uid: Int64? = nil, limit: Int = 100) async throws -> [RemotePlaylist] {
         guard isLoggedIn else { throw NeteaseError.notLoggedIn }
         let targetUID: Int64
-        if let uid { targetUID = uid }
-        else if let cached = self.uid { targetUID = cached }
-        else {
-            let account = try await apiGetChecked("/api/w/nuser/account/get", query: [:])
-            let profile = (account["profile"] as? [String: Any]) ?? account
-            guard let id = int64Value(profile["userId"]) ?? int64Value(profile["uid"]), id > 0 else {
-                throw NeteaseError.notLoggedIn
-            }
-            targetUID = id
-        }
+        if let uid { targetUID = uid } else { targetUID = try await resolvedUID() }
         let (json, _) = try await weapiRaw(path: "/weapi/user/playlist", params: [
             "uid": "\(targetUID)", "offset": "0", "limit": "\(limit)", "includeVideo": "true"
         ])
@@ -976,6 +1061,37 @@ final class NeteaseAPI: ObservableObject {
         return lists.compactMap { RemotePlaylist(dict: $0, currentUID: targetUID) }
     }
 
+    /// 安卓 `getUserStaredAlbums`：EAPI `/eapi/mine/rn/resource/list`，
+    /// 读取 `data.mainCollectInfo.mineAllTabDto.dataList[].dataInfo.data`。
+    func userAlbums(limit: Int = 1000) async throws -> [RemoteAlbum] {
+        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
+        let targetUID = try await resolvedUID()
+        let json = try await eapiRaw(
+            urlString: "https://interface3.music.163.com/eapi/mine/rn/resource/list",
+            params: [
+                "userId": "\(targetUID)", "offset": "0", "limit": "\(limit)",
+                "pageType": "3", "needRcmd": "0", "isVistor": "false",
+                "includeStarPodcast": "true"
+            ]
+        )
+        let code = intValue(json["code"]) ?? -1
+        guard code == 200 else { throw NeteaseError.apiError(code, message(json)) }
+        let data = json["data"] as? [String: Any] ?? [:]
+        let main = data["mainCollectInfo"] as? [String: Any] ?? [:]
+        let tab = main["mineAllTabDto"] as? [String: Any] ?? [:]
+        let list = tab["dataList"] as? [[String: Any]] ?? []
+        return list.compactMap { item -> RemoteAlbum? in
+            guard let info = item["dataInfo"] as? [String: Any],
+                  let album = info["data"] as? [String: Any],
+                  let id = int64Value(album["id"]), id > 0,
+                  let name = album["name"] as? String, !name.isEmpty else { return nil }
+            let cover = (info["picUrl"] as? String)?
+                .replacingOccurrences(of: "http://", with: "https://")
+            return RemoteAlbum(id: id, name: name, coverUrl: cover,
+                               size: intValue(album["size"]) ?? 0)
+        }
+    }
+
     /// 安卓 `getLikedPlaylistId`：creator.userId == uid && specialType == 5（不靠歌单名）。
     func likedPlaylistId() async throws -> Int64? {
         guard let uid else { return nil }
@@ -983,7 +1099,7 @@ final class NeteaseAPI: ObservableObject {
         return lists.first { $0.isLiked && $0.creatorID == uid }?.id
     }
 
-    /// 安卓 `getPlaylistDetail` + `getSongDetail`：批量取歌曲详情（补齐云端喜欢列表的歌名/封面）。
+    /// 安卓 `getSongDetail`：/api/v3/song/detail 批量取歌曲详情（c=[{id}], ids=1,2,3）。
     func songs(byIDs ids: [String]) async throws -> [NeteaseSong] {
         guard !ids.isEmpty else { return [] }
         let batch = Array(ids.prefix(300))
@@ -1007,6 +1123,18 @@ final class NeteaseAPI: ObservableObject {
         let cover = playlist["coverImgUrl"] as? String
         return RemotePlaylistDetail(id: id, name: name, coverUrl: cover,
                                     trackIds: trackIds, tracks: tracks)
+    }
+
+    /// 安卓 `getAlbumDetail`：POST interface.music.163.com/weapi/v1/album/<id>（n=100000, s=8）。
+    func albumSongs(id: Int64) async throws -> [NeteaseSong] {
+        guard isLoggedIn else { throw NeteaseError.notLoggedIn }
+        let (json, _) = try await weapiRaw(
+            urlString: "https://interface.music.163.com/weapi/v1/album/\(id)",
+            params: ["n": "100000", "s": "8"]
+        )
+        let code = intValue(json["code"]) ?? -1
+        guard code == 200 else { throw NeteaseError.apiError(code, message(json)) }
+        return (json["songs"] as? [[String: Any]] ?? []).compactMap(parseSong)
     }
 
     // MARK: - Parsing

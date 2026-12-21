@@ -1,38 +1,31 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 媒体库（对齐安卓 NeriPlayer LibraryScreen）：本地 / 喜欢 / 歌单 / 下载 / 统计 / 云盘。
+/// 媒体库（对齐安卓 LibraryScreen 一级标签与内容）：
+/// - 本地（LibraryTab.LOCAL）：我喜欢的音乐（系统歌单）+ 自建歌单 + 本地导入音乐
+/// - 收藏（LibraryTab.FAVORITE）：收藏的歌单（网易云歌单详情页收藏，并同步网易云订阅）
+/// - 网易云（LibraryTab.NETEASE）：网易云账号「我的收藏」——歌单 / 专辑、搜索、云盘入口
+/// - 下载 / 统计 / 自建（iOS 侧保留的离线下载、播放统计与 Subsonic 自建服务器）
 struct LibraryView: View {
     @EnvironmentObject var app: AppCoordinator
     @State private var tab = 0
     @State private var showImporter = false
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
-    @State private var cloudSongs: [NeteaseCloudSong] = []
-    @State private var cloudError: String?
-    @State private var cloudLoaded = false
 
-    private let tabs = ["本地", "喜欢", "歌单", "评论", "下载", "统计", "云盘", "自建"]
+    private let tabs = ["本地", "收藏", "网易云", "下载", "统计", "自建"]
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("媒体库分区", selection: $tab) {
-                    ForEach(0..<tabs.count, id: \.self) { i in Text(tabs[i]).tag(i) }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-
+                primaryTabBar
                 TabView(selection: $tab) {
                     localPage.tag(0)
-                    favoritePage.tag(1)
-                    playlistPage.tag(2)
-                    commentsPage.tag(3)
-                    downloadPage.tag(4)
-                    statsPage.tag(5)
-                    cloudPage.tag(6)
-                    SubsonicView().tag(7)
+                    favoritePlaylistsPage.tag(1)
+                    NeteaseLibraryPage().tag(2)
+                    downloadPage.tag(3)
+                    statsPage.tag(4)
+                    SubsonicView().tag(5)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
             }
@@ -41,11 +34,6 @@ struct LibraryView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if tab == 0 {
-                        Button { showImporter = true } label: {
-                            Image(systemName: "folder.badge.plus")
-                        }
-                        .accessibilityLabel("导入音乐")
-                    } else if tab == 2 {
                         Button { showNewPlaylist = true } label: {
                             Image(systemName: "plus")
                         }
@@ -81,17 +69,12 @@ struct LibraryView: View {
                 }
             }
             .task(id: tab) {
-                if tab == 6 && !cloudLoaded && app.netease.isLoggedIn {
-                    await loadCloud()
-                }
+                // 进入「网易云」标签页时刷新账号的歌单 / 专辑 / 我喜欢的音乐。
                 if tab == 2 && app.netease.isLoggedIn {
                     await app.refreshNeteaseLibrary()
                 }
             }
             .onChange(of: app.netease.isLoggedIn) { loggedIn in
-                if loggedIn && tab == 6 && !cloudLoaded {
-                    Task { await loadCloud() }
-                }
                 if loggedIn && tab == 2 {
                     Task { await app.refreshNeteaseLibrary() }
                 }
@@ -99,143 +82,71 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Local
+    /// 顶部一级标签栏（对齐安卓 LibraryMainTabs 的可横向滚动标签，选中项深色胶囊）。
+    private var primaryTabBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(tabs.enumerated()), id: \.offset) { index, title in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { tab = index }
+                    } label: {
+                        Text(title)
+                            .font(.subheadline.weight(tab == index ? .semibold : .regular))
+                            .foregroundStyle(tab == index ? Color(.systemBackground) : Color.primary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(
+                                tab == index ? Color.primary : Color(.secondarySystemBackground),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    // MARK: - 本地（对齐安卓 LocalPlaylistList：歌单列表含系统「我喜欢的音乐」）
 
     private var localPage: some View {
         List {
-            Section("当前队列（\(app.queue.count)）") {
-                if app.queue.isEmpty {
-                    Text("播放队列为空").font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(app.queue.indices, id: \.self) { idx in
-                    let track = app.queue[idx]
-                    trackRow(track, playing: idx == app.currentIndex) {
-                        app.currentIndex = idx
-                        Task { await app.playTrack(track) }
-                    }
-                }
-                .onDelete { indexSet in
-                    app.removeQueueItems(at: indexSet)
-                }
-            }
-            Section("本地音乐（\(app.local.tracks.count)）") {
-                ForEach(app.local.tracks) { track in
-                    trackRow(track, playing: false) {
-                        Task { await app.playTrack(track) }
-                    }
-                }
-                Button {
-                    showImporter = true
-                } label: {
-                    Label("从「文件」导入音乐", systemImage: "folder.badge.plus")
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-    }
-
-    // MARK: - Favorites
-
-    private var favoritePage: some View {
-        List {
-            if app.userLibrary.favorites.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "heart").font(.system(size: 34)).foregroundStyle(.pink.opacity(0.6))
-                    Text("还没有喜欢的歌曲，播放时点爱心就会加入这里")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 24)
-            }
-            ForEach(app.userLibrary.favorites) { track in
-                trackRow(track, playing: false) {
-                    Task { await app.playTrack(track) }
-                }
-                .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) { app.userLibrary.toggleFavorite(track) } label: {
-                        Label("移除", systemImage: "heart.slash")
-                    }
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-    }
-
-    // MARK: - Comments（安卓播放页评论入口的一级菜单形式）
-
-    private var commentsPage: some View {
-        CommentsCenterView()
-            .environmentObject(app)
-    }
-
-    // MARK: - Playlists
-
-    private var playlistPage: some View {
-        List {
-            if app.netease.isLoggedIn {
-                Section("网易云账号（已同步 · 收藏歌单与我喜欢）") {
-                    ForEach(app.remotePlaylists.filter { $0.isLiked }) { item in
-                        NavigationLink {
-                            RemotePlaylistDetailView(playlistID: item.id, title: item.name, coverURL: item.coverUrl)
-                                .environmentObject(app)
-                        } label: {
-                            HStack(spacing: 10) {
-                                playlistCover(item.coverUrl)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("我喜欢的音乐").font(.subheadline)
-                                    Text("网易云账号 · \(item.trackCount) 首")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                    ForEach(app.remotePlaylists.filter { !$0.isLiked }) { item in
-                        NavigationLink {
-                            RemotePlaylistDetailView(playlistID: item.id, title: item.name, coverURL: item.coverUrl)
-                                .environmentObject(app)
-                        } label: {
-                            HStack(spacing: 10) {
-                                playlistCover(item.coverUrl)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.name).font(.subheadline).lineLimit(1)
-                                    Text("网易云收藏 · \(item.trackCount) 首")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                    Button {
-                        Task { await app.refreshNeteaseLibrary() }
-                    } label: {
-                        Label("重新同步网易云歌单", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-            } else {
-                Section {
-                    Text("登录网易云后，这里会自动同步「我喜欢的音乐」和你收藏的歌单。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Section("我喜欢的音乐") {
+            Section("歌单") {
                 NavigationLink {
                     LocalPlaylistDetailView(tracks: app.userLibrary.favorites,
                                             title: "我喜欢的音乐")
-                    .environmentObject(app)
+                        .environmentObject(app)
                 } label: {
-                    Label("\(app.userLibrary.favorites.count) 首 · 点此播放全部", systemImage: "heart.fill")
-                        .foregroundStyle(.pink)
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color(.secondarySystemFill))
+                                .frame(width: 56, height: 56)
+                            Image(systemName: "heart.fill")
+                                .font(.system(size: 22))
+                                .foregroundStyle(.pink)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("我喜欢的音乐").font(.body)
+                            Text("\(app.userLibrary.favorites.count)首")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-            }
-            Section("我的歌单（\(app.userLibrary.playlists.count)）") {
                 ForEach(app.userLibrary.playlists) { list in
                     NavigationLink {
-                        LocalPlaylistDetailView(tracks: list.tracks, title: list.name, playlistID: list.id)
+                        LocalPlaylistDetailView(tracks: list.tracks,
+                                                title: list.name,
+                                                playlistID: list.id)
                             .environmentObject(app)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(list.name).font(.body)
-                            Text("\(list.tracks.count) 首 · 本地歌单")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Text(list.name).font(.body).lineLimit(1)
+                            Text("\(list.tracks.count)首")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .swipeActions(edge: .trailing) {
@@ -252,42 +163,83 @@ struct LibraryView: View {
                     Label("新建歌单", systemImage: "plus.circle")
                 }
             }
-            Section("收藏歌单（\(app.userLibrary.savedPlaylists.count)）") {
-                ForEach(app.userLibrary.savedPlaylists) { item in
-                    HStack(spacing: 10) {
-                        playlistCover(item.coverUrl)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).font(.subheadline).lineLimit(1)
-                            Text("\(item.creatorName ?? "网易云") · \(item.trackCount ?? 0) 首")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button {
-                            Task {
-                                do {
-                                    try await app.netease.setPlaylistFavorite(id: item.id, follow: false)
-                                    app.userLibrary.toggleSavedPlaylist(item)
-                                    app.statusMessage = "已取消收藏歌单"
-                                } catch {
-                                    app.statusMessage = "同步到网易云失败：\(error.localizedDescription)"
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "heart.fill").foregroundStyle(.pink)
-                        }
-                        .buttonStyle(.borderless)
+            Section("本地音乐（\(app.local.tracks.count)）") {
+                if app.local.tracks.isEmpty {
+                    Text("还没有本地音乐，点下面从「文件」导入")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(app.local.tracks) { track in
+                    trackRow(track, playing: false) {
+                        Task { await app.playTrack(track) }
                     }
                 }
-                if app.userLibrary.savedPlaylists.isEmpty {
-                    Text("在歌单详情页点「收藏歌单」就会出现在这里")
-                        .font(.caption).foregroundStyle(.secondary)
+                Button {
+                    showImporter = true
+                } label: {
+                    Label("从「文件」导入音乐", systemImage: "folder.badge.plus")
                 }
             }
         }
         .listStyle(.insetGrouped)
     }
 
-    // MARK: - Downloads
+    // MARK: - 收藏（对齐安卓 LibraryTab.FAVORITE：收藏的歌单）
+
+    private var favoritePlaylistsPage: some View {
+        List {
+            if app.userLibrary.savedPlaylists.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 34))
+                        .foregroundStyle(.secondary.opacity(0.6))
+                    Text("暂无收藏的歌单").font(.subheadline)
+                    Text("在歌单详情页点「收藏歌单」就会出现在这里")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+            }
+            ForEach(app.userLibrary.savedPlaylists) { item in
+                NavigationLink {
+                    RemotePlaylistDetailView(playlistID: item.id,
+                                             title: item.name,
+                                             coverURL: item.coverUrl)
+                        .environmentObject(app)
+                } label: {
+                    HStack(spacing: 12) {
+                        playlistCover(item.coverUrl)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name).font(.body).lineLimit(1)
+                            Text("\(item.creatorName ?? "网易云") · \(item.trackCount ?? 0)首")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) {
+                        Task {
+                            do {
+                                try await app.netease.setPlaylistFavorite(id: item.id, follow: false)
+                                app.userLibrary.toggleSavedPlaylist(item)
+                                app.statusMessage = "已取消收藏歌单"
+                            } catch {
+                                app.statusMessage = "同步到网易云失败：\(error.localizedDescription)"
+                            }
+                        }
+                    } label: {
+                        Label("取消收藏", systemImage: "heart.slash")
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    // MARK: - 下载
 
     private var downloadPage: some View {
         List {
@@ -323,7 +275,7 @@ struct LibraryView: View {
         .listStyle(.insetGrouped)
     }
 
-    // MARK: - Stats
+    // MARK: - 统计
 
     private var statsPage: some View {
         let summary = app.userLibrary.summary()
@@ -360,57 +312,6 @@ struct LibraryView: View {
             }
         }
         .listStyle(.insetGrouped)
-    }
-
-    // MARK: - Cloud drive
-
-    private var cloudPage: some View {
-        List {
-            if !app.netease.isLoggedIn {
-                VStack(spacing: 8) {
-                    Image(systemName: "icloud").font(.system(size: 34)).foregroundStyle(.blue.opacity(0.6))
-                    Text("云盘是你上传到网易云账号的歌曲，登录后即可在这里浏览与播放。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity).padding(.vertical, 24)
-            } else if let err = cloudError {
-                Text("云盘载入失败：\(err)").font(.caption).foregroundStyle(.red)
-                Button("重试") { Task { await loadCloud(force: true) } }
-            } else if cloudSongs.isEmpty && cloudLoaded {
-                Text("雲盤裡還沒有歌曲").font(.caption).foregroundStyle(.secondary)
-            } else {
-                ForEach(cloudSongs) { song in
-                    Button {
-                        Task { await app.playTrack(song.track) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            playlistCover(song.coverUrl)
-                                .frame(width: 44, height: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(song.name).font(.subheadline).lineLimit(1)
-                                Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            Image(systemName: "play.circle").foregroundStyle(.secondary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-    }
-
-    private func loadCloud(force: Bool = false) async {
-        guard app.netease.isLoggedIn else { return }
-        if cloudLoaded && !force { return }
-        do {
-            cloudSongs = try await app.netease.cloudSongs()
-            cloudError = nil
-        } catch {
-            cloudError = error.localizedDescription
-        }
-        cloudLoaded = true
     }
 
     // MARK: - Helpers
@@ -505,8 +406,7 @@ struct LocalPlaylistDetailView: View {
     }
 }
 
-
-/// 网易云远端歌单详情（对齐安卓 PlaylistDetailScreen）：从 trackIds 批量取详情后播放。
+/// 网易云远端歌单详情（对齐安卓 NeteaseCollectionDetailScreen）：从 trackIds 批量取详情后播放。
 struct RemotePlaylistDetailView: View {
     @EnvironmentObject var app: AppCoordinator
     let playlistID: Int64
@@ -541,6 +441,7 @@ struct RemotePlaylistDetailView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .listStyle(.plain)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "music.note.list").font(.system(size: 36)).foregroundStyle(.tertiary)

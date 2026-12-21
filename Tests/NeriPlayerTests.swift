@@ -248,12 +248,12 @@ final class NeteaseLibraryTests: XCTestCase {
 
     func testFilterNeteaseAlbumsMatchesAndroidFields() {
         let albums = [
-            RemoteAlbum(id: 7, name: "神的游戏", coverUrl: "https://p1.music.126.net/album.jpg", size: 11),
+            RemoteAlbum(id: 7, name: "神的游戏", coverUrl: "https://cdn.example.com/cover.jpg", size: 11),
             RemoteAlbum(id: 8, name: "城市", coverUrl: nil, size: 12)
         ]
         XCTAssertEqual(filterNeteaseAlbums(albums, query: "").count, 2)
         XCTAssertEqual(filterNeteaseAlbums(albums, query: "神").map(\.id), [7])
-        XCTAssertEqual(filterNeteaseAlbums(albums, query: "album").map(\.id), [7])
+        XCTAssertEqual(filterNeteaseAlbums(albums, query: "cover").map(\.id), [7])
         XCTAssertEqual(filterNeteaseAlbums(albums, query: "12").map(\.id), [8])
         XCTAssertEqual(filterNeteaseAlbums(albums, query: "8").map(\.id), [8])
         XCTAssertTrue(filterNeteaseAlbums(albums, query: "不存在").isEmpty)

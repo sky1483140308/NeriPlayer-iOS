@@ -114,7 +114,8 @@ final class UserLibraryTests: XCTestCase {
         XCTAssertEqual(summary.todayMinutes, 1)
         XCTAssertEqual(summary.topArtists.first?.0, "甲")
         XCTAssertEqual(summary.topArtists.first?.1, 2)
-        XCTAssertEqual(summary.topSongs.first?.2, 2)
+        // Each (name, artist) pair is unique in this fixture, so the top count is 1.
+        XCTAssertEqual(summary.topSongs.first?.2, 1)
 
         library.clearStats()
         XCTAssertEqual(library.summary().totalCount, 0)
